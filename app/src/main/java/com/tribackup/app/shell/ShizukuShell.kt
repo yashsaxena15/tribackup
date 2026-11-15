@@ -1,0 +1,125 @@
+package com.tribackup.app.shell
+
+import android.content.ComponentName
+import android.content.Context
+import android.content.ServiceConnection
+import android.content.pm.PackageManager
+import android.os.IBinder
+import android.os.ParcelFileDescriptor
+import com.tribackup.app.BuildConfig
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeoutOrNull
+import rikka.shizuku.Shizuku
+import java.io.IOException
+import java.io.InputStream
+import java.io.OutputStream
+import java.util.concurrent.atomic.AtomicInteger
+import kotlin.coroutines.resume
+
+class ShizukuShell(private val service: IShellService) : PrivilegedShell {
+    override val mode = PrivilegeMode.ADB
+    private val tokens = AtomicInteger(1)
+
+    override fun exec(cmd: String): ShellResult {
+        val r = service.exec(cmd)
+        return ShellResult(r[0].toInt(), r[1], r[2])
+    }
+
+    override fun openRead(cmd: String): InputStream {
+        val token = tokens.getAndIncrement()
+        val pfd = service.execRead(cmd, token)
+        return CountingCloseInputStream(ParcelFileDescriptor.AutoCloseInputStream(pfd)) { total ->
+            val r = service.waitFor(token)
+            if (r[0] != "0" && total == 0L) throw IOException("`$cmd` failed (${r[0]}): ${r[1].trim()}")
+        }
+    }
+
+    override fun openWrite(cmd: String): OutputStream {
+        val token = tokens.getAndIncrement()
+        val pfd = service.execWrite(cmd, token)
+        return CloseHookOutputStream(ParcelFileDescriptor.AutoCloseOutputStream(pfd)) {
+            val r = service.waitFor(token)
+            if (r[0] != "0") throw IOException("`$cmd` failed (${r[0]}): ${r[1].trim()}")
+        }
+    }
+}
+
+object ShizukuManager {
+    private const val REQUEST_CODE = 4201
+    const val SHIZUKU_PACKAGE = "moe.shizuku.privileged.api"
+
+    @Volatile
+    private var service: IShellService? = null
+    private val bindLock = Mutex()
+
+    fun isInstalled(context: Context): Boolean = try {
+        context.packageManager.getPackageInfo(SHIZUKU_PACKAGE, 0); true
+    } catch (_: PackageManager.NameNotFoundException) {
+        false
+    }
+
+    fun isRunning(): Boolean = try {
+        Shizuku.pingBinder()
+    } catch (_: Throwable) {
+        false
+    }
+
+    fun hasPermission(): Boolean = isRunning() && try {
+        !Shizuku.isPreV11() && Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED
+    } catch (_: Throwable) {
+        false
+    }
+
+    suspend fun requestPermission(): Boolean {
+        if (!isRunning()) return false
+        if (hasPermission()) return true
+        return suspendCancellableCoroutine { cont ->
+            val listener = object : Shizuku.OnRequestPermissionResultListener {
+                override fun onRequestPermissionResult(requestCode: Int, grantResult: Int) {
+                    if (requestCode != REQUEST_CODE) return
+                    Shizuku.removeRequestPermissionResultListener(this)
+                    if (cont.isActive) cont.resume(grantResult == PackageManager.PERMISSION_GRANTED)
+                }
+            }
+            Shizuku.addRequestPermissionResultListener(listener)
+            cont.invokeOnCancellation { Shizuku.removeRequestPermissionResultListener(listener) }
+            Shizuku.requestPermission(REQUEST_CODE)
+        }
+    }
+
+    suspend fun obtainShell(context: Context): ShizukuShell? {
+        if (!hasPermission()) return null
+        service?.takeIf { it.asBinder().pingBinder() }?.let { return ShizukuShell(it) }
+        return bindLock.withLock {
+            val existing = service?.takeIf { it.asBinder().pingBinder() }
+            if (existing != null) return@withLock ShizukuShell(existing)
+            val bound = withTimeoutOrNull(15_000) { bind(context) } ?: return@withLock null
+            service = bound
+            ShizukuShell(bound)
+        }
+    }
+
+    private suspend fun bind(context: Context): IShellService = suspendCancellableCoroutine { cont ->
+        val args = Shizuku.UserServiceArgs(
+            ComponentName(context.packageName, ShizukuShellService::class.java.name)
+        )
+            .daemon(false)
+            .processNameSuffix("shell")
+            .debuggable(BuildConfig.DEBUG)
+            .version(BuildConfig.VERSION_CODE)
+        val conn = object : ServiceConnection {
+            override fun onServiceConnected(name: ComponentName?, binder: IBinder?) {
+                if (binder != null && binder.pingBinder() && cont.isActive) {
+                    cont.resume(IShellService.Stub.asInterface(binder))
+                }
+            }
+
+            override fun onServiceDisconnected(name: ComponentName?) {
+                service = null
+            }
+        }
+        Shizuku.bindUserService(args, conn)
+    }
+}

@@ -7,7 +7,10 @@ import android.content.pm.PackageManager
 import android.os.IBinder
 import android.os.ParcelFileDescriptor
 import com.tribackup.app.BuildConfig
+import android.util.Log
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
@@ -47,12 +50,18 @@ class ShizukuShell(private val service: IShellService) : PrivilegedShell {
 }
 
 object ShizukuManager {
+    private const val TAG = "TriBackup/Shizuku"
     private const val REQUEST_CODE = 4201
     const val SHIZUKU_PACKAGE = "moe.shizuku.privileged.api"
 
     @Volatile
     private var service: IShellService? = null
     private val bindLock = Mutex()
+
+    /** Last reason binding the shell service failed, for the diagnostics line. */
+    @Volatile
+    var lastError: String? = null
+        private set
 
     fun isInstalled(context: Context): Boolean = try {
         context.packageManager.getPackageInfo(SHIZUKU_PACKAGE, 0); true
@@ -95,7 +104,18 @@ object ShizukuManager {
         return bindLock.withLock {
             val existing = service?.takeIf { it.asBinder().pingBinder() }
             if (existing != null) return@withLock ShizukuShell(existing)
-            val bound = withTimeoutOrNull(15_000) { bind(context) } ?: return@withLock null
+            lastError = null
+            val bound = try {
+                withTimeoutOrNull(20_000) { withContext(Dispatchers.Main) { bind(context) } }
+            } catch (t: Throwable) {
+                Log.e(TAG, "bindUserService failed", t)
+                lastError = "Shizuku bind failed: ${t.javaClass.simpleName}: ${t.message}"
+                return@withLock null
+            }
+            if (bound == null) {
+                lastError = "Shizuku shell service did not start within 20 s"
+                return@withLock null
+            }
             service = bound
             ShizukuShell(bound)
         }
@@ -120,6 +140,7 @@ object ShizukuManager {
                 service = null
             }
         }
+        Log.i(TAG, "Binding Shizuku user service (Shizuku uid ${runCatching { Shizuku.getUid() }.getOrNull()})")
         Shizuku.bindUserService(args, conn)
     }
 }

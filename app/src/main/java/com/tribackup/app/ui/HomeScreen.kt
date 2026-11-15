@@ -80,8 +80,21 @@ fun HomeScreen(vm: MainViewModel, onOpenSettings: () -> Unit) {
                         },
                     style = MaterialTheme.typography.bodySmall,
                 )
+                if (shell.shizukuUid >= 0) {
+                    Text(
+                        "Shizuku runs as " + when (shell.shizukuUid) {
+                            0 -> "root"
+                            2000 -> "ADB shell"
+                            else -> "uid ${shell.shizukuUid}"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+                shell.error?.let {
+                    Text("Problem: $it", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(onClick = vm::recheckMode) { Text("Check again") }
+                    OutlinedButton(onClick = vm::recheckMode, enabled = !shell.checking) { Text("Check again") }
                     when {
                         shell.shizukuRunning && !shell.shizukuGranted ->
                             Button(onClick = vm::recheckMode) { Text("Grant Shizuku") }
@@ -90,7 +103,7 @@ fun HomeScreen(vm: MainViewModel, onOpenSettings: () -> Unit) {
                                 ctx.packageManager.getLaunchIntentForPackage(ShizukuManager.SHIZUKU_PACKAGE)
                                     ?.let(ctx::startActivity)
                             }) { Text("Open Shizuku") }
-                        !shell.shizukuInstalled && !shell.rootGranted ->
+                        !shell.shizukuInstalled && !shell.shizukuRunning && !shell.rootGranted ->
                             Button(onClick = {
                                 ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://shizuku.rikka.app/download/")))
                             }) { Text("Get Shizuku") }

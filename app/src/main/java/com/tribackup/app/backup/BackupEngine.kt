@@ -134,6 +134,7 @@ class BackupEngine(
             apks = apkNames,
             parts = parts,
             permissions = if (settings.backupPermissions) AppScanner.grantedRuntimePermissions(context, pkg) else emptyList(),
+            installer = AppScanner.installerOf(context, pkg),
             compression = if (settings.compression) "zstd" else "none",
             encrypted = crypto != null,
             sizeBytes = total,
@@ -181,7 +182,7 @@ class BackupEngine(
                 }
                 onStep("Installing")
                 val sh = shell
-                if (sh != null) installWithShell(sh, files) else NormalInstaller.install(context, files)
+                if (sh != null) installWithShell(sh, files, meta.installer) else NormalInstaller.install(context, files)
             } finally {
                 tmp.deleteRecursively()
             }
@@ -254,11 +255,14 @@ class BackupEngine(
         }
     }
 
-    private fun installWithShell(sh: PrivilegedShell, apks: List<File>) {
+    private fun installWithShell(sh: PrivilegedShell, apks: List<File>, savedInstaller: String?) {
+        // Keep the original installer so that store keeps updating the app. Skip one that is gone.
+        val installer = if (settings.restoreAsPlayStore) "com.android.vending"
+        else savedInstaller?.takeIf { AppScanner.get(context, it) != null }
         val flags = buildString {
             append("-r")
             if (settings.restoreAllowDowngrade) append(" -d")
-            if (settings.restoreAsPlayStore) append(" -i com.android.vending")
+            if (installer != null) append(" -i ${q(installer)}")
             append(" --user $userId")
         }
         val create = sh.exec("pm install-create $flags -S ${apks.sumOf { it.length() }}")

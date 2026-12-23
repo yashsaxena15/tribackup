@@ -5,6 +5,7 @@ import android.content.pm.ApplicationInfo
 import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
 import android.content.pm.PermissionInfo
+import android.os.Build
 import androidx.core.content.pm.PackageInfoCompat
 
 object AppScanner {
@@ -43,6 +44,14 @@ object AppScanner {
             lastUpdateTime = pi.lastUpdateTime,
         )
     }
+
+    /** The package that installed [pkg], such as the Play Store; null if Android has no record. */
+    @Suppress("DEPRECATION")
+    fun installerOf(context: Context, pkg: String): String? = runCatching {
+        val pm = context.packageManager
+        if (Build.VERSION.SDK_INT >= 30) pm.getInstallSourceInfo(pkg).installingPackageName
+        else pm.getInstallerPackageName(pkg)
+    }.getOrNull()
 
     /** Granted runtime ("dangerous") permissions, the only kind `pm grant` can restore. */
     @Suppress("DEPRECATION")

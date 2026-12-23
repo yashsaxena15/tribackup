@@ -31,6 +31,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.tribackup.app.settings.StorageType
 import com.tribackup.app.shell.Capability
+import com.tribackup.app.shell.PrivilegeMode
 import com.tribackup.app.shell.ShizukuManager
 
 @Composable
@@ -100,6 +101,7 @@ fun HomeScreen(vm: MainViewModel, onOpenSettings: () -> Unit) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedButton(onClick = vm::recheckMode, enabled = !shell.checking) { Text("Check again") }
                     when {
+                        shell.active == PrivilegeMode.ROOT -> {} // root does everything Shizuku can
                         shell.shizukuRunning && !shell.shizukuGranted ->
                             Button(onClick = vm::recheckMode) { Text("Grant Shizuku") }
                         shell.shizukuInstalled && !shell.shizukuRunning ->

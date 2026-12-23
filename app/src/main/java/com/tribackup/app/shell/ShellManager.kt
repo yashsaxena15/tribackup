@@ -76,10 +76,15 @@ object ShellManager {
         val wantsRoot = pref == ModePreference.AUTO || pref == ModePreference.ROOT
         _state.update { it.copy(checking = true, preference = pref, error = null) }
 
+        // Automatic mode prefers root, so with root there is no reason to ask for Shizuku.
+        val rootFirst = if (interactive && pref == ModePreference.AUTO) {
+            withContext(Dispatchers.IO) { runCatching { RootManager.check(force = true) }.getOrDefault(false) }
+        } else null
+
         // Ask for Shizuku permission outside the lock, with a timeout: if the dialog is
         // dismissed or never shown, the callback never fires.
         var error: String? = null
-        if (interactive && wantsAdb && ShizukuManager.isRunning() && !ShizukuManager.hasPermission()) {
+        if (interactive && wantsAdb && rootFirst != true && ShizukuManager.isRunning() && !ShizukuManager.hasPermission()) {
             val granted = withContext(Dispatchers.Main) {
                 withTimeoutOrNull(60_000) { runCatching { ShizukuManager.requestPermission() }.getOrNull() }
             }
@@ -91,7 +96,7 @@ object ShellManager {
                 var shell: PrivilegedShell? = null
                 var root = false
                 try {
-                    root = if (wantsRoot) RootManager.check(force = interactive) else false
+                    root = rootFirst ?: (wantsRoot && RootManager.check(force = interactive))
                     val shizukuGranted = ShizukuManager.hasPermission()
                     shell = when (pref) {
                         ModePreference.NORMAL -> null

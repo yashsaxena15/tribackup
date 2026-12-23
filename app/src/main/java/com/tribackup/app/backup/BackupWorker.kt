@@ -4,6 +4,7 @@ import android.app.NotificationManager
 import android.content.Context
 import android.content.pm.ServiceInfo
 import android.os.Build
+import android.os.SystemClock
 import androidx.core.app.NotificationCompat
 import androidx.work.Constraints
 import androidx.work.CoroutineWorker
@@ -69,10 +70,16 @@ class BackupWorker(context: Context, params: WorkerParameters) : CoroutineWorker
         val errors = mutableListOf<String>()
         var done = 0
         var skipped = 0
+        var notified = 0L
         for ((i, app) in apps.withIndex()) {
             if (isStopped) break
             Operations.update { it.copy(current = i + 1, total = apps.size, item = app.label, step = "") }
-            runCatching { setForeground(foreground(app.label, i + 1, apps.size)) }
+            // Android drops notifications that come too fast, and then the result at the end is lost too.
+            val now = SystemClock.elapsedRealtime()
+            if (now - notified >= 1_000) {
+                notified = now
+                runCatching { setForeground(foreground(app.label, i + 1, apps.size)) }
+            }
             try {
                 if (scheduled && s.scheduleSkipUnchanged && isUnchanged(engine, app)) {
                     skipped++

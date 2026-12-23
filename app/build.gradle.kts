@@ -13,8 +13,10 @@ android {
         applicationId = "com.tribackup.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 6
-        versionName = "0.2.2"
+        versionCode = 11
+        versionName = "0.3.3"
+        // TDLib (Telegram's library, for backups straight to Telegram) is built for 64-bit ARM only
+        ndk { abiFilters += "arm64-v8a" }
     }
 
     signingConfigs {
@@ -55,7 +57,12 @@ android {
     }
     packaging {
         resources.excludes += "/META-INF/{AL2.0,LGPL2.1}"
+        // TDLib's native library stays uncompressed and aligned for 16 KB memory pages (Android 15)
+        jniLibs.useLegacyPackaging = false
     }
+
+    // TDLib, built by tdlib/build.sh (CI caches it); arm64 phones only
+    sourceSets["main"].jniLibs.srcDir("../tdlib/out/jniLibs")
 }
 
 dependencies {
@@ -76,4 +83,7 @@ dependencies {
     implementation(libs.shizuku.provider)
     implementation(libs.kotlinx.serialization.json)
     implementation("com.github.luben:zstd-jni:1.5.6-8@aar")
+    // TDLib's Java side (Client, TdApi), compiled by tdlib/build.sh
+    implementation(files("../tdlib/out/tdlib.jar"))
+    implementation(libs.zxing.core)
 }

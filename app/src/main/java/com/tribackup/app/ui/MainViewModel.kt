@@ -14,6 +14,7 @@ import com.tribackup.app.backup.BackupMeta
 import com.tribackup.app.backup.BackupRef
 import com.tribackup.app.backup.BackupStatus
 import com.tribackup.app.backup.BackupWorker
+import com.tribackup.app.backup.InstallBlockedException
 import com.tribackup.app.backup.Operations
 import com.tribackup.app.backup.PartSizes
 import com.tribackup.app.backup.RestoreOptions
@@ -23,6 +24,8 @@ import com.tribackup.app.settings.SecretStore
 import com.tribackup.app.settings.StorageType
 import com.tribackup.app.shell.ShellManager
 import com.tribackup.app.storage.StorageFactory
+import com.tribackup.app.telestore.TeleStoreClient
+import com.tribackup.app.telestore.TsDirectConfig
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -210,10 +213,6 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val app = _apps.value.firstOrNull { it.packageName == pkg }
         _detail.value = Detail(pkg, app?.label ?: _statuses.value[pkg]?.latest?.label ?: pkg, app)
         loadDetail()
-        if (app != null) viewModelScope.launch {
-            val sizes = measure(app)
-            _detail.update { if (it?.packageName == pkg) it.copy(sizes = sizes) else it }
-        }
     }
 
     private fun loadDetail() {
@@ -222,6 +221,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             fun set(change: (Detail) -> Detail) =
                 _detail.update { if (it?.packageName == d.packageName) change(it) else it }
             set { it.copy(loading = true, error = null) }
+            // A restore may have just installed or updated the app.
+            val app = withContext(Dispatchers.IO) { AppScanner.get(ctx, d.packageName) }
+            set { it.copy(app = app) }
+            if (app != null) launch {
+                val sizes = measure(app)
+                set { it.copy(sizes = sizes) }
+            }
             runCatching { repo.catalog()?.list(d.packageName).orEmpty() }
                 .onSuccess { list -> set { it.copy(loading = false, backups = list) } }
                 .onFailure { e -> set { it.copy(loading = false, error = e.message) } }
@@ -232,9 +238,17 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         _detail.value = null
     }
 
+    private var blockedRestore: Pair<BackupRef, RestoreOptions>? = null
+
+    /** Repeats a restore whose install the phone blocked. */
+    fun retryRestore(androidInstaller: Boolean) {
+        val (ref, opts) = blockedRestore ?: return
+        restore(ref, opts.copy(androidInstaller = androidInstaller))
+    }
+
     fun restore(ref: BackupRef, opts: RestoreOptions) {
         if (progress.value.running) return toast("Another operation is running")
-        val needsInstallPermission = opts.apk && ShellManager.current() == null &&
+        val needsInstallPermission = opts.apk && (opts.androidInstaller || ShellManager.current() == null) &&
             !ctx.packageManager.canRequestPackageInstalls()
         if (needsInstallPermission) {
             toast("Allow TriBackup to install apps, then try again")
@@ -251,6 +265,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 repo.engine(interactive = true).restore(ref, opts) { step -> Operations.update { it.copy(step = step) } }
                 Operations.set(Operations.Progress(summary = "Restored $label"))
                 refreshApps()
+            } catch (e: InstallBlockedException) {
+                blockedRestore = ref to opts
+                Operations.set(
+                    Operations.Progress(summary = "$label was not installed", errors = listOfNotNull(e.message), installBlocked = true)
+                )
             } catch (e: Exception) {
                 Operations.set(Operations.Progress(summary = "Restore failed", errors = listOf("$label: ${e.message}")))
             }
@@ -278,7 +297,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             if (after.mode != before.mode) ShellManager.resolve(ctx, after.mode, interactive = true)
             if (after.includeSystemApps != before.includeSystemApps) refreshApps()
             val moved = after.storageType != before.storageType || after.localTreeUri != before.localTreeUri ||
-                after.webdavUrl != before.webdavUrl || after.webdavUser != before.webdavUser
+                after.webdavUrl != before.webdavUrl || after.webdavUser != before.webdavUser ||
+                after.telestoreUrl != before.telestoreUrl || after.telestoreTokenSealed != before.telestoreTokenSealed
             if (moved) {
                 _statuses.value = emptyMap()
                 refreshStatuses()
@@ -304,6 +324,63 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             webdavUser = user.trim(),
             webdavPasswordSealed = password?.let(SecretStore::seal) ?: it.webdavPasswordSealed,
         )
+    }
+
+    // ---- TeleStore (Telegram) ----
+
+    val telegram = App.telegram(app)
+
+    /** Signs in to TeleStore, keeps the token sealed, and starts Telegram on this phone. */
+    suspend fun signInTeleStore(server: String, user: String, password: String) {
+        val client = TeleStoreClient(server, null)
+        val reply = client.login(user, password)
+        val authed = TeleStoreClient(server, reply.token)
+        val sealed = SecretStore.seal(reply.token)
+        update {
+            it.copy(
+                storageType = StorageType.TELESTORE,
+                telestoreUrl = authed.baseUrl.toString(),
+                telestoreUser = reply.username ?: user.trim(),
+                telestoreTokenSealed = sealed,
+            )
+        }
+        if (telegram.available) telegram.start(authed.directConfig()) else telegram.start(TsDirectConfig(0, ""))
+    }
+
+    /** Starts Telegram with TeleStore's app ID (a saved Telegram session signs in by itself). */
+    suspend fun startTelegram() {
+        val s = repo.settings.current()
+        val token = s.telestoreTokenSealed?.let(SecretStore::open) ?: return
+        if (!telegram.available) return telegram.start(TsDirectConfig(0, ""))
+        telegram.start(TeleStoreClient(s.telestoreUrl, token).directConfig())
+    }
+
+    /** What TeleStore still needs before backups can go to Telegram, or null when it's ready. */
+    suspend fun teleStoreMissing(): String? {
+        val s = repo.settings.current()
+        val token = s.telestoreTokenSealed?.let(SecretStore::open) ?: return null
+        val client = TeleStoreClient(s.telestoreUrl, token)
+        return when {
+            client.profile().telegramId == null -> "Connect your Telegram account to TeleStore first (TeleStore › Account › Connect Telegram)."
+            client.storageChat() == null -> "Set up your TeleStore storage channel first (TeleStore › Account › Index chat)."
+            else -> null
+        }
+    }
+
+    fun signOutTeleStore() {
+        viewModelScope.launch {
+            val s = repo.settings.current()
+            s.telestoreTokenSealed?.let(SecretStore::open)?.let { TeleStoreClient(s.telestoreUrl, it).logout() }
+            runCatching { telegram.signOut() }
+            update { it.copy(telestoreTokenSealed = null, storageType = if (it.storageType == StorageType.TELESTORE) StorageType.LOCAL else it.storageType) }
+        }
+    }
+
+    /** Sends a small test file to the chosen storage and deletes it; throws what went wrong. */
+    suspend fun testStorageNow(): String {
+        val storage = StorageFactory.create(ctx, repo.settings.current()) ?: throw IllegalStateException("No backup location set")
+        storage.test()
+        return "Connected: ${storage.displayName}"
     }
 
     fun testStorage() {

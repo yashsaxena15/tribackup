@@ -21,6 +21,7 @@ import com.tribackup.app.App
 import com.tribackup.app.R
 import com.tribackup.app.settings.AppSettings
 import com.tribackup.app.settings.StorageType
+import kotlinx.coroutines.CancellationException
 import java.io.File
 import java.util.concurrent.TimeUnit
 
@@ -84,12 +85,16 @@ class BackupWorker(context: Context, params: WorkerParameters) : CoroutineWorker
                 val replace = choice?.existing == ExistingBackup.REPLACE
                 engine.backup(app, replaceSameVersion = replace) { step -> Operations.update { it.copy(step = step) } }
                 done++
+            } catch (e: CancellationException) {
+                finish("Backup cancelled. Backed up $done of ${apps.size} apps", errors)
+                throw e
             } catch (e: Exception) {
                 errors += "${app.label}: ${e.message}"
                 Operations.update { it.copy(errors = errors.toList()) }
             }
         }
         val summary = buildString {
+            if (isStopped) append("Backup cancelled. ")
             append("Backed up $done of ${apps.size} apps")
             if (skipped > 0) append(", $skipped already backed up")
             if (errors.isNotEmpty()) append(", ${errors.size} failed")
@@ -179,7 +184,7 @@ class BackupWorker(context: Context, params: WorkerParameters) : CoroutineWorker
                 return
             }
             val network = when {
-                s.storageType != StorageType.WEBDAV -> NetworkType.NOT_REQUIRED
+                s.storageType == StorageType.LOCAL -> NetworkType.NOT_REQUIRED
                 s.scheduleRequireUnmetered -> NetworkType.UNMETERED
                 else -> NetworkType.CONNECTED
             }

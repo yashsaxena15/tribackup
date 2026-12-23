@@ -1,6 +1,7 @@
 package com.tribackup.app.backup
 
 import android.content.Context
+import android.os.Build
 import com.github.luben.zstd.ZstdInputStream
 import com.github.luben.zstd.ZstdOutputStream
 import com.tribackup.app.settings.AppSettings
@@ -10,6 +11,7 @@ import com.tribackup.app.shell.PrivilegedShell
 import com.tribackup.app.shell.q
 import com.tribackup.app.storage.BackupStorage
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.IOException
@@ -25,6 +27,13 @@ data class RestoreOptions(
     val externalData: Boolean = true,
     val obb: Boolean = true,
     val permissions: Boolean = true,
+    /** Install through Android's own confirmation screen even when a shell is available. */
+    val androidInstaller: Boolean = false,
+)
+
+/** The phone's own "install via USB" prompt was declined or ran out of time. */
+class InstallBlockedException : IOException(
+    "The phone blocked the install. It shows its own prompt for a few seconds, and Install has to be tapped there."
 )
 
 /**
@@ -84,6 +93,21 @@ class BackupEngine(
         val pkg = app.packageName
         val id = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
         val dir = Layout.backupDir(pkg, id)
+        val meta = try {
+            write(app, dir, onStep)
+        } catch (e: Throwable) {
+            // Take a half-written backup away again, also when the person cancelled it.
+            withContext(NonCancellable) { runCatching { storage.deleteRecursive(dir) } }
+            throw e
+        }
+        if (replaceSameVersion) deleteReplacedBy(id, meta)
+        prune(pkg)
+        meta
+    }
+
+    /** Writes everything into [dir]. meta.json comes last: a backup without it never finished. */
+    private suspend fun write(app: AppEntry, dir: String, onStep: (String) -> Unit): BackupMeta {
+        val pkg = app.packageName
         var total = 0L
 
         val apkNames = mutableListOf<String>()
@@ -140,9 +164,7 @@ class BackupEngine(
             sizeBytes = total,
         )
         storage.writeFile("$dir/meta.json") { it.write(BackupJson.encodeToString(BackupMeta.serializer(), meta).toByteArray()) }
-        if (replaceSameVersion) deleteReplacedBy(id, meta)
-        prune(pkg)
-        meta
+        return meta
     }
 
     /** Deletes older backups of the same version, but only those with nothing [new] lacks. */
@@ -156,10 +178,14 @@ class BackupEngine(
         }.forEach { catalog.delete(it) }
     }
 
-    /** Deletes the oldest backups beyond the "keep" setting. */
+    /**
+     * Deletes the oldest backups beyond the "keep" setting. Folders without meta.json are backups
+     * that never finished: they must not count, or they would push out good ones.
+     */
     suspend fun prune(pkg: String) {
-        val ids = storage.listDirs(Layout.appDir(pkg)).sortedDescending()
-        ids.drop(settings.keepBackups.coerceAtLeast(1)).forEach {
+        val finished = storage.listDirs(Layout.appDir(pkg)).sortedDescending()
+            .filter { storage.exists("${Layout.backupDir(pkg, it)}/meta.json") }
+        finished.drop(settings.keepBackups.coerceAtLeast(1)).forEach {
             storage.deleteRecursive(Layout.backupDir(pkg, it))
         }
     }
@@ -180,8 +206,9 @@ class BackupEngine(
                         storage.readFile("$dir/$name") { input -> f.outputStream().use { input.copyTo(it, BUF) } }
                     }
                 }
-                onStep("Installing")
-                val sh = shell
+                val sh = shell.takeUnless { opts.androidInstaller }
+                val prompt = sh?.mode == PrivilegeMode.ADB && phoneMayPrompt(context, pkg)
+                onStep(if (prompt) "Installing. If your phone asks, tap Install right away" else "Installing")
                 if (sh != null) installWithShell(sh, files, meta.installer) else NormalInstaller.install(context, files)
             } finally {
                 tmp.deleteRecursively()
@@ -219,24 +246,22 @@ class BackupEngine(
         val target = partDir(part.type, pkg)
         val isInternal = part.type == PartType.DATA || part.type == PartType.DE_DATA
 
+        // App data is unpacked next to the current data and swapped in only once all of it is there:
+        // a wrong password or a lost connection must not cost the person what the app has now.
+        val unpackTo = if (isInternal) "$target/$STAGING" else target
         if (isInternal) {
-            // Clear current data but keep the lib symlink owned by the system.
-            val existing = listEntries(sh, target, setOf("lib")) ?: throw IOException("$target not found")
-            if (existing.isNotEmpty()) {
-                sh.exec("cd ${q(target)} && rm -rf " + existing.joinToString(" ") { q(it) })
-            }
-        } else {
-            sh.exec("mkdir -p ${q(target)}")
+            listEntries(sh, target, emptySet()) ?: throw IOException("$target not found")
+            sh.exec("rm -rf ${q(unpackTo)}")
         }
+        sh.exec("mkdir -p ${q(unpackTo)}").let { if (!it.ok) throw IOException("Can't write to $target: $it") }
 
-        storage.readFile("$dir/${part.file}") { raw ->
-            var input: InputStream = raw
-            if (meta.encrypted) {
-                input = BackupCrypto.decrypt(input, password ?: throw IOException("Backup is encrypted; set the password in Settings"))
-            }
-            if (meta.compression == "zstd") input = ZstdInputStream(input)
-            sh.openWrite("tar -xf - -C ${q(target)}").use { o -> input.copyTo(o, BUF) }
+        try {
+            unpack(sh, meta, "$dir/${part.file}", unpackTo)
+        } catch (e: Throwable) {
+            if (isInternal) withContext(NonCancellable) { sh.exec("rm -rf ${q(unpackTo)}") }
+            throw e
         }
+        if (isInternal) swapIn(sh, target)
 
         if (mode == PrivilegeMode.ROOT) {
             if (isInternal) {
@@ -253,6 +278,30 @@ class BackupEngine(
                 sh.exec("[ -d ${q(media)} ] && chown -R $uid:$gid ${q(media)} && restorecon -RF ${q(media)}")
             }
         }
+    }
+
+    /** Unpacks one archive of a backup into [into]. */
+    private suspend fun unpack(sh: PrivilegedShell, meta: BackupMeta, file: String, into: String) {
+        storage.readFile(file) { raw ->
+            var input: InputStream = raw
+            if (meta.encrypted) {
+                input = BackupCrypto.decrypt(input, password ?: throw IOException("Backup is encrypted; set the password in Settings"))
+            }
+            if (meta.compression == "zstd") input = ZstdInputStream(input)
+            sh.openWrite("tar -xf - -C ${q(into)}").use { o -> input.copyTo(o, BUF) }
+        }
+    }
+
+    /** Replaces the data in [target] with what was unpacked, keeping the system's lib symlink. */
+    private fun swapIn(sh: PrivilegedShell, target: String) {
+        val fresh = listEntries(sh, "$target/$STAGING", emptySet()) ?: throw IOException("Can't read the unpacked data")
+        val old = listEntries(sh, target, setOf("lib", STAGING)).orEmpty()
+        if (old.isNotEmpty()) sh.exec("cd ${q(target)} && rm -rf " + old.joinToString(" ") { q(it) })
+        if (fresh.isNotEmpty()) {
+            val moved = sh.exec("cd ${q("$target/$STAGING")} && mv -f " + fresh.joinToString(" ") { q(it) } + " ..")
+            if (!moved.ok) throw IOException("Couldn't move the restored data into place: $moved")
+        }
+        sh.exec("rmdir ${q("$target/$STAGING")}")
     }
 
     private fun installWithShell(sh: PrivilegedShell, apks: List<File>, savedInstaller: String?) {
@@ -275,6 +324,7 @@ class BackupEngine(
                 }
             }
             val commit = sh.exec("pm install-commit $sid")
+            if ("INSTALL_FAILED_USER_RESTRICTED" in commit.out + commit.err) throw InstallBlockedException()
             if (!commit.out.contains("Success")) throw IOException("Install failed: $commit")
         } catch (e: Exception) {
             sh.exec("pm install-abandon $sid")
@@ -300,5 +350,10 @@ class BackupEngine(
 
     companion object {
         private const val BUF = 256 * 1024
+        private const val STAGING = ".tribackup-restore"
+
+        /** MIUI and HyperOS confirm each new app that the shell installs; updates go through silently. */
+        fun phoneMayPrompt(context: Context, pkg: String): Boolean =
+            Build.MANUFACTURER.equals("Xiaomi", ignoreCase = true) && AppScanner.get(context, pkg) == null
     }
 }

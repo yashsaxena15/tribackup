@@ -2,9 +2,11 @@ package com.tribackup.app.storage
 
 import android.content.Context
 import android.net.Uri
+import com.tribackup.app.App
 import com.tribackup.app.settings.AppSettings
 import com.tribackup.app.settings.SecretStore
 import com.tribackup.app.settings.StorageType
+import com.tribackup.app.telestore.TeleStoreClient
 import java.io.InputStream
 import java.io.OutputStream
 
@@ -39,6 +41,11 @@ object StorageFactory {
             s.webdavUser,
             s.webdavPasswordSealed?.let(SecretStore::open).orEmpty(),
         )
+        StorageType.TELESTORE -> {
+            val token = s.telestoreTokenSealed?.let(SecretStore::open)
+            if (s.telestoreUrl.isBlank() || token == null) null
+            else TeleStoreStorage(context, TeleStoreClient(s.telestoreUrl, token), App.telegram(context))
+        }
     }
 }
 

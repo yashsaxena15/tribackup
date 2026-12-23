@@ -36,6 +36,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.tribackup.app.backup.AppEntry
+import com.tribackup.app.backup.BackupEngine
 import com.tribackup.app.backup.BackupRef
 import com.tribackup.app.backup.PartSizes
 import com.tribackup.app.backup.PartType
@@ -169,6 +170,8 @@ private fun BackupCard(ref: BackupRef, app: AppEntry?, onRestore: () -> Unit, on
 @Composable
 private fun RestoreDialog(ref: BackupRef, mode: PrivilegeMode, onDismiss: () -> Unit, onConfirm: (RestoreOptions) -> Unit) {
     val m = ref.meta
+    val ctx = LocalContext.current
+    val phoneMayPrompt = remember { BackupEngine.phoneMayPrompt(ctx, m.packageName) }
     val types = m.parts.map { it.type }.toSet()
     val hasData = PartType.DATA in types || PartType.DE_DATA in types
     var apk by remember { mutableStateOf(m.apks.isNotEmpty()) }
@@ -200,6 +203,12 @@ private fun RestoreDialog(ref: BackupRef, mode: PrivilegeMode, onDismiss: () -> 
                 option("Permissions", perms, m.permissions.isNotEmpty() && mode.can(Capability.PERMISSIONS), if (m.permissions.isEmpty()) "None saved" else "Needs ADB or root") { perms = it }
                 if (mode == PrivilegeMode.NORMAL && apk) {
                     Text("Android will ask you to confirm the install.", style = MaterialTheme.typography.bodySmall)
+                }
+                if (mode == PrivilegeMode.ADB && apk && phoneMayPrompt) {
+                    Text(
+                        "Your phone may ask before it installs a new app. Tap Install within about 10 seconds.",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
                 }
             }
         },

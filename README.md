@@ -14,7 +14,18 @@ A lightweight Android app backup tool with three operating modes:
 Android doesn't let the shell user read other apps' private data, so app data needs root.
 Swift Backup has the same limit.
 
-**Storage:** any local folder you pick (internal, SD card, USB) or a WebDAV server.
+**Storage:** any local folder you pick (internal, SD card, USB), a WebDAV server, or **TeleStore (Telegram)**.
+
+### TeleStore (Telegram)
+
+Settings › Backup location › TeleStore (Telegram), then sign in:
+
+1. **TeleStore**: server address, username and password.
+2. **Telegram on this phone**: QR code or phone number, with the account that owns your TeleStore storage channel.
+
+Backups then go straight from the phone to your own Telegram storage channel. The TeleStore server only records them, and they show in TeleStore's Files under **Home › TriBackup**, in the layout below. Each archive is prepared in the app's cache first, in pieces of up to 1.95 GB (Telegram's limit), so the phone needs that much free space. Restores fetch archives straight from Telegram, one piece at a time; small files such as `meta.json` come through the server.
+
+App data goes to Telegram, so turn **Encryption** on. Telegram's library (TDLib) runs on 64-bit ARM phones only, so the APK is built for arm64-v8a.
 **Archives:** `tar` → zstd (levels 1–19) → optional AES-256-GCM (PBKDF2-SHA256 key).
 **Scheduling:** WorkManager, with charging and Wi-Fi conditions.
 
@@ -41,13 +52,14 @@ Unencrypted archives can be inspected on a PC with `zstd -d data.tar.zst && tar 
 | `backup/BackupCrypto.kt` | Chunked AES-GCM streaming format |
 | `backup/NormalInstaller.kt` | PackageInstaller session install for Normal mode |
 | `backup/BackupWorker.kt` | Background/scheduled backups (foreground service) |
-| `storage/` | `LocalSafStorage` (Storage Access Framework), `WebDavStorage` (OkHttp) |
+| `storage/` | `LocalSafStorage` (Storage Access Framework), `WebDavStorage` (OkHttp), `TeleStoreStorage` (Telegram via TeleStore) |
+| `telestore/` | `TeleStoreClient` (sign-in, folders, direct-upload steps), `TelegramAccount` (TDLib) |
 | `settings/` | DataStore settings, Keystore-sealed secrets |
 | `ui/` | Jetpack Compose screens |
 
 ## Build
 
-CI builds on every push (`.github/workflows/build.yml`). Download the APKs from the run's
+CI builds on every push (`.github/workflows/build.yml`). It builds TDLib from Telegram's source with `tdlib/build.sh` once per `tdlib/VERSION` and caches it. The first build takes 30–60 minutes. Download the APKs from the run's
 artifacts. Locally: `./gradlew assembleDebug` (JDK 17+, Android SDK 35).
 
 `app/dev.keystore` is a development signing key so CI builds can update each other.

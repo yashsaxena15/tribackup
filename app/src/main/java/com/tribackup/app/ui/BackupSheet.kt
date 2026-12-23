@@ -80,7 +80,7 @@ fun BackupSheet(vm: MainViewModel) {
     fun missing(c: Capability, needs: String) = when {
         !mode.can(c) -> needs
         measuring -> "Checking…"
-        else -> "This app has none"
+        else -> "Nothing to back up"
     }
     fun size(bytes: Long?) = bytes?.let { formatSize(ctx, it) }
 

@@ -57,17 +57,7 @@ class BackupEngine(
     }
 
     private fun specFor(type: PartType, pkg: String): PartSpec {
-        val cache = if (settings.excludeCache) setOf("cache", "code_cache") else emptySet()
-        // lib is a symlink to the installed native libraries; never back it up or overwrite it.
-        val skip = if (type == PartType.DATA || type == PartType.DE_DATA) cache + "lib" else cache
-        return PartSpec(type, partDir(type, pkg), skip)
-    }
-
-    /** Top-level entries of [dir] minus [skip], or null if the folder doesn't exist. */
-    private fun listEntries(sh: PrivilegedShell, dir: String, skip: Set<String>): List<String>? {
-        val r = sh.exec("ls -A ${q(dir)}")
-        if (!r.ok) return null
-        return r.out.lines().map { it.trim() }.filter { it.isNotEmpty() && it !in skip }
+        return PartSpec(type, partDir(type, pkg), skippedEntries(type, settings.excludeCache))
     }
 
     private fun archiveName(type: PartType): String {

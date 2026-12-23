@@ -112,7 +112,7 @@ private fun OnDeviceCard(app: AppEntry, sizes: PartSizes?, mode: PrivilegeMode, 
                 when {
                     !allowed -> needs
                     sizes == null -> "Checking…"
-                    bytes == null -> "None"
+                    bytes == null -> "Nothing to back up"
                     else -> formatSize(ctx, bytes)
                 },
                 color = if (bytes != null) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.outline,

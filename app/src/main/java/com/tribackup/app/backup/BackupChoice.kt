@@ -29,7 +29,7 @@ data class BackupChoice(
     )
 }
 
-/** Size of each part in bytes; null when the app has none or this mode can't read it. */
+/** Size of each part in bytes, without skipped caches; null if there is nothing this mode can back up. */
 data class PartSizes(val apk: Long, val data: Long?, val externalData: Long?, val obb: Long?)
 
 internal val currentUserId: Int get() = android.os.Process.myUid() / 100_000
@@ -41,13 +41,29 @@ internal fun partDir(type: PartType, pkg: String): String = when (type) {
     PartType.OBB -> "/storage/emulated/$currentUserId/Android/obb/$pkg"
 }
 
+/** Top-level entries of a part's folder that are never backed up. */
+internal fun skippedEntries(type: PartType, excludeCache: Boolean): Set<String> {
+    val cache = if (excludeCache) setOf("cache", "code_cache") else emptySet()
+    // lib is a symlink to the installed native libraries; never back it up or overwrite it.
+    return if (type == PartType.DATA || type == PartType.DE_DATA) cache + "lib" else cache
+}
+
+/** Top-level entries of [dir] minus [skip], or null if the folder doesn't exist. */
+internal fun listEntries(sh: PrivilegedShell, dir: String, skip: Set<String>): List<String>? {
+    val r = sh.exec("ls -A ${q(dir)}")
+    if (!r.ok) return null
+    return r.out.lines().map { it.trim() }.filter { it.isNotEmpty() && it !in skip }
+}
+
 /** Measures the parts of [app]. Blocks; call from Dispatchers.IO. */
-fun measureParts(app: AppEntry, shell: PrivilegedShell?): PartSizes {
+fun measureParts(app: AppEntry, shell: PrivilegedShell?, excludeCache: Boolean): PartSizes {
     fun size(type: PartType): Long? {
-        val dir = q(partDir(type, app.packageName))
-        // An empty folder counts as nothing to back up, the same as in BackupEngine.
-        val r = shell?.exec("[ -n \"$(ls -A $dir 2>/dev/null)\" ] && du -sk $dir") ?: return null
-        return r.out.trim().split(Regex("\\s+")).firstOrNull()?.toLongOrNull()?.times(1024)
+        if (shell == null) return null
+        val dir = partDir(type, app.packageName)
+        val entries = listEntries(shell, dir, skippedEntries(type, excludeCache))
+        if (entries.isNullOrEmpty()) return null
+        val r = shell.exec("cd ${q(dir)} && du -sk -- " + entries.joinToString(" ") { q(it) })
+        return r.out.lines().sumOf { it.trim().substringBefore('\t').substringBefore(' ').toLongOrNull() ?: 0 } * 1024
     }
     return PartSizes(
         apk = app.apkPaths.sumOf { File(it).length() },

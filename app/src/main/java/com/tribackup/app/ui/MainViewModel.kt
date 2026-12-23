@@ -179,7 +179,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private suspend fun measure(app: AppEntry): PartSizes = withContext(Dispatchers.IO) {
-        runCatching { measureParts(app, ShellManager.current()) }.getOrElse { measureParts(app, null) }
+        val skipCache = repo.settings.current().excludeCache
+        runCatching { measureParts(app, ShellManager.current(), skipCache) }
+            .getOrElse { measureParts(app, null, skipCache) }
     }
 
     fun dismissRequest() {

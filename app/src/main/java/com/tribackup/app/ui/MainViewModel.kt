@@ -14,6 +14,7 @@ import com.tribackup.app.backup.BackupMeta
 import com.tribackup.app.backup.BackupRef
 import com.tribackup.app.backup.BackupStatus
 import com.tribackup.app.backup.BackupWorker
+import com.tribackup.app.backup.InstallBlockedException
 import com.tribackup.app.backup.Operations
 import com.tribackup.app.backup.PartSizes
 import com.tribackup.app.backup.RestoreOptions
@@ -210,10 +211,6 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val app = _apps.value.firstOrNull { it.packageName == pkg }
         _detail.value = Detail(pkg, app?.label ?: _statuses.value[pkg]?.latest?.label ?: pkg, app)
         loadDetail()
-        if (app != null) viewModelScope.launch {
-            val sizes = measure(app)
-            _detail.update { if (it?.packageName == pkg) it.copy(sizes = sizes) else it }
-        }
     }
 
     private fun loadDetail() {
@@ -222,6 +219,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             fun set(change: (Detail) -> Detail) =
                 _detail.update { if (it?.packageName == d.packageName) change(it) else it }
             set { it.copy(loading = true, error = null) }
+            // A restore may have just installed or updated the app.
+            val app = withContext(Dispatchers.IO) { AppScanner.get(ctx, d.packageName) }
+            set { it.copy(app = app) }
+            if (app != null) launch {
+                val sizes = measure(app)
+                set { it.copy(sizes = sizes) }
+            }
             runCatching { repo.catalog()?.list(d.packageName).orEmpty() }
                 .onSuccess { list -> set { it.copy(loading = false, backups = list) } }
                 .onFailure { e -> set { it.copy(loading = false, error = e.message) } }
@@ -232,9 +236,17 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         _detail.value = null
     }
 
+    private var blockedRestore: Pair<BackupRef, RestoreOptions>? = null
+
+    /** Repeats a restore whose install the phone blocked. */
+    fun retryRestore(androidInstaller: Boolean) {
+        val (ref, opts) = blockedRestore ?: return
+        restore(ref, opts.copy(androidInstaller = androidInstaller))
+    }
+
     fun restore(ref: BackupRef, opts: RestoreOptions) {
         if (progress.value.running) return toast("Another operation is running")
-        val needsInstallPermission = opts.apk && ShellManager.current() == null &&
+        val needsInstallPermission = opts.apk && (opts.androidInstaller || ShellManager.current() == null) &&
             !ctx.packageManager.canRequestPackageInstalls()
         if (needsInstallPermission) {
             toast("Allow TriBackup to install apps, then try again")
@@ -251,6 +263,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 repo.engine(interactive = true).restore(ref, opts) { step -> Operations.update { it.copy(step = step) } }
                 Operations.set(Operations.Progress(summary = "Restored $label"))
                 refreshApps()
+            } catch (e: InstallBlockedException) {
+                blockedRestore = ref to opts
+                Operations.set(
+                    Operations.Progress(summary = "$label was not installed", errors = listOfNotNull(e.message), installBlocked = true)
+                )
             } catch (e: Exception) {
                 Operations.set(Operations.Progress(summary = "Restore failed", errors = listOf("$label: ${e.message}")))
             }

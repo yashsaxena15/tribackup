@@ -21,6 +21,8 @@ object Operations {
         val step: String = "",
         val errors: List<String> = emptyList(),
         val summary: String? = null,
+        /** The phone blocked the install; the user can try again. */
+        val installBlocked: Boolean = false,
     )
 
     private val _state = MutableStateFlow(Progress())

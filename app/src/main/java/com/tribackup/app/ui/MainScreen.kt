@@ -72,7 +72,7 @@ fun MainScreen(vm: MainViewModel) {
         },
     ) { padding ->
         Column(Modifier.padding(padding).fillMaxSize()) {
-            ProgressBanner(progress, onCancel = vm::cancelBackup, onDismiss = vm::dismissSummary)
+            ProgressBanner(progress, onCancel = vm::cancelBackup, onDismiss = vm::dismissSummary, onRetry = vm::retryRestore)
             when (tab) {
                 0 -> HomeScreen(vm, onOpenSettings = { tab = 2 })
                 1 -> AppsScreen(vm)
@@ -84,7 +84,12 @@ fun MainScreen(vm: MainViewModel) {
 }
 
 @Composable
-private fun ProgressBanner(p: Operations.Progress, onCancel: () -> Unit, onDismiss: () -> Unit) {
+private fun ProgressBanner(
+    p: Operations.Progress,
+    onCancel: () -> Unit,
+    onDismiss: () -> Unit,
+    onRetry: (androidInstaller: Boolean) -> Unit,
+) {
     if (!p.running && p.summary == null) return
     Card(
         Modifier.fillMaxWidth().padding(12.dp),
@@ -112,6 +117,10 @@ private fun ProgressBanner(p: Operations.Progress, onCancel: () -> Unit, onDismi
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Spacer(Modifier.weight(1f))
                 if (p.running && p.title == "Backup") TextButton(onClick = onCancel) { Text("Cancel") }
+                if (p.installBlocked) {
+                    TextButton(onClick = { onRetry(true) }) { Text("Use Android's installer") }
+                    TextButton(onClick = { onRetry(false) }) { Text("Try again") }
+                }
                 if (!p.running) TextButton(onClick = onDismiss) { Text("Dismiss") }
                 Spacer(Modifier.width(0.dp))
             }

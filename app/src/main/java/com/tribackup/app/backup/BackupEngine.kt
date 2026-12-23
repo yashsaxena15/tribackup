@@ -1,6 +1,7 @@
 package com.tribackup.app.backup
 
 import android.content.Context
+import android.os.Build
 import com.github.luben.zstd.ZstdInputStream
 import com.github.luben.zstd.ZstdOutputStream
 import com.tribackup.app.settings.AppSettings
@@ -25,6 +26,13 @@ data class RestoreOptions(
     val externalData: Boolean = true,
     val obb: Boolean = true,
     val permissions: Boolean = true,
+    /** Install through Android's own confirmation screen even when a shell is available. */
+    val androidInstaller: Boolean = false,
+)
+
+/** The phone's own "install via USB" prompt was declined or ran out of time. */
+class InstallBlockedException : IOException(
+    "The phone blocked the install. It shows its own prompt for a few seconds, and Install has to be tapped there."
 )
 
 /**
@@ -180,8 +188,9 @@ class BackupEngine(
                         storage.readFile("$dir/$name") { input -> f.outputStream().use { input.copyTo(it, BUF) } }
                     }
                 }
-                onStep("Installing")
-                val sh = shell
+                val sh = shell.takeUnless { opts.androidInstaller }
+                val prompt = sh?.mode == PrivilegeMode.ADB && phoneMayPrompt(context, pkg)
+                onStep(if (prompt) "Installing. If your phone asks, tap Install right away" else "Installing")
                 if (sh != null) installWithShell(sh, files, meta.installer) else NormalInstaller.install(context, files)
             } finally {
                 tmp.deleteRecursively()
@@ -275,6 +284,7 @@ class BackupEngine(
                 }
             }
             val commit = sh.exec("pm install-commit $sid")
+            if ("INSTALL_FAILED_USER_RESTRICTED" in commit.out + commit.err) throw InstallBlockedException()
             if (!commit.out.contains("Success")) throw IOException("Install failed: $commit")
         } catch (e: Exception) {
             sh.exec("pm install-abandon $sid")
@@ -300,5 +310,9 @@ class BackupEngine(
 
     companion object {
         private const val BUF = 256 * 1024
+
+        /** MIUI and HyperOS confirm each new app that the shell installs; updates go through silently. */
+        fun phoneMayPrompt(context: Context, pkg: String): Boolean =
+            Build.MANUFACTURER.equals("Xiaomi", ignoreCase = true) && AppScanner.get(context, pkg) == null
     }
 }

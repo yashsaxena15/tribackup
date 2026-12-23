@@ -76,6 +76,7 @@ fun HomeScreen(vm: MainViewModel, onOpenSettings: () -> Unit) {
                             shell.shizukuGranted -> "ready"
                             shell.shizukuRunning -> "running, needs permission"
                             shell.shizukuInstalled -> "installed, not running"
+                            shell.checking -> "checking…"
                             else -> "not installed"
                         },
                     style = MaterialTheme.typography.bodySmall,
@@ -103,7 +104,7 @@ fun HomeScreen(vm: MainViewModel, onOpenSettings: () -> Unit) {
                                 ctx.packageManager.getLaunchIntentForPackage(ShizukuManager.SHIZUKU_PACKAGE)
                                     ?.let(ctx::startActivity)
                             }) { Text("Open Shizuku") }
-                        !shell.shizukuInstalled && !shell.shizukuRunning && !shell.rootGranted ->
+                        !shell.checking && !shell.shizukuInstalled && !shell.shizukuRunning && !shell.rootGranted ->
                             Button(onClick = {
                                 ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://shizuku.rikka.app/download/")))
                             }) { Text("Get Shizuku") }

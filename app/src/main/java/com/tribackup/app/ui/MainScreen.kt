@@ -80,6 +80,7 @@ fun MainScreen(vm: MainViewModel) {
             }
         }
     }
+    BackupSheet(vm)
 }
 
 @Composable

@@ -26,6 +26,8 @@ data class BackupMeta(
     val apks: List<String> = emptyList(),
     val parts: List<BackupPart> = emptyList(),
     val permissions: List<String> = emptyList(),
+    /** Package that installed the app, e.g. com.android.vending. Null if unknown or an older backup. */
+    val installer: String? = null,
     val compression: String = "none",
     val encrypted: Boolean = false,
     val sizeBytes: Long = 0,

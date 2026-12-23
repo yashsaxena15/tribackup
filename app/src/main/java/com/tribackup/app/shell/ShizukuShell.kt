@@ -6,8 +6,8 @@ import android.content.ServiceConnection
 import android.content.pm.PackageManager
 import android.os.IBinder
 import android.os.ParcelFileDescriptor
-import com.tribackup.app.BuildConfig
 import android.util.Log
+import com.tribackup.app.BuildConfig
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
@@ -21,6 +21,7 @@ import java.io.OutputStream
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.coroutines.resume
 
+/** Runs commands in our own process started by Shizuku (a "user service"). */
 class ShizukuShell(private val service: IShellService) : PrivilegedShell {
     override val mode = PrivilegeMode.ADB
     private val tokens = AtomicInteger(1)
@@ -98,8 +99,25 @@ object ShizukuManager {
         }
     }
 
-    suspend fun obtainShell(context: Context): ShizukuShell? {
+    /**
+     * Prefers running commands directly from the Shizuku server, which works even where user
+     * services crash on start. The user service is the fallback for servers without newProcess.
+     */
+    suspend fun obtainShell(context: Context): PrivilegedShell? {
         if (!hasPermission()) return null
+        val direct = DirectShizukuShell()
+        val test = direct.test()
+        if (test.ok) return direct
+        Log.w(TAG, "Direct Shizuku shell unavailable: $test")
+        if (test.code == 124) {
+            // The server itself is stuck, so a user service would hang as well.
+            lastError = "Shizuku is not responding. Restart it in the Shizuku app"
+            return null
+        }
+        return obtainServiceShell(context)
+    }
+
+    private suspend fun obtainServiceShell(context: Context): ShizukuShell? {
         service?.takeIf { it.asBinder().pingBinder() }?.let { return ShizukuShell(it) }
         return bindLock.withLock {
             val existing = service?.takeIf { it.asBinder().pingBinder() }
@@ -113,6 +131,8 @@ object ShizukuManager {
                 return@withLock null
             }
             if (bound == null) {
+                // Shizuku keeps a failed start for 30 s and a retry would join it; drop it now.
+                runCatching { Shizuku.unbindUserService(serviceArgs(context), null, true) }
                 lastError = "Shizuku shell service did not start within 20 s"
                 return@withLock null
             }
@@ -121,14 +141,16 @@ object ShizukuManager {
         }
     }
 
+    // Not debuggable: the extra runtime flags stop the service from starting on some devices.
+    private fun serviceArgs(context: Context) = Shizuku.UserServiceArgs(
+        ComponentName(context.packageName, ShizukuShellService::class.java.name)
+    )
+        .daemon(false)
+        .processNameSuffix("shell")
+        .debuggable(false)
+        .version(BuildConfig.VERSION_CODE)
+
     private suspend fun bind(context: Context): IShellService = suspendCancellableCoroutine { cont ->
-        val args = Shizuku.UserServiceArgs(
-            ComponentName(context.packageName, ShizukuShellService::class.java.name)
-        )
-            .daemon(false)
-            .processNameSuffix("shell")
-            .debuggable(BuildConfig.DEBUG)
-            .version(BuildConfig.VERSION_CODE)
         val conn = object : ServiceConnection {
             override fun onServiceConnected(name: ComponentName?, binder: IBinder?) {
                 if (binder != null && binder.pingBinder() && cont.isActive) {
@@ -141,6 +163,6 @@ object ShizukuManager {
             }
         }
         Log.i(TAG, "Binding Shizuku user service (Shizuku uid ${runCatching { Shizuku.getUid() }.getOrNull()})")
-        Shizuku.bindUserService(args, conn)
+        Shizuku.bindUserService(serviceArgs(context), conn)
     }
 }

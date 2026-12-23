@@ -13,8 +13,8 @@ android {
         applicationId = "com.tribackup.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 2
-        versionName = "0.1.1"
+        versionCode = 6
+        versionName = "0.2.2"
     }
 
     signingConfigs {

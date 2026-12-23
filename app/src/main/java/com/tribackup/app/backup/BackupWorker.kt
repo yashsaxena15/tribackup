@@ -49,13 +49,15 @@ class BackupWorker(context: Context, params: WorkerParameters) : CoroutineWorker
         Operations.set(Operations.Progress(running = true, title = "Backup", step = "Preparing…"))
 
         val repo = App.repo(ctx)
+        val saved = repo.settings.current()
+        val choice = if (scheduled) null else readChoice()
+        val s = choice?.applyTo(saved) ?: saved
         val engine = try {
-            repo.engine(interactive = false)
+            repo.engine(interactive = false, s = s)
         } catch (e: Exception) {
             finish("Backup failed: ${e.message}", emptyList())
             return Result.failure()
         }
-        val s = repo.settings.current()
 
         val apps = if (scheduled) {
             AppScanner.scan(ctx, s.includeSystemApps)
@@ -75,7 +77,12 @@ class BackupWorker(context: Context, params: WorkerParameters) : CoroutineWorker
                     skipped++
                     continue
                 }
-                engine.backup(app) { step -> Operations.update { it.copy(step = step) } }
+                if (choice?.existing == ExistingBackup.SKIP && hasThisVersion(engine, app)) {
+                    skipped++
+                    continue
+                }
+                val replace = choice?.existing == ExistingBackup.REPLACE
+                engine.backup(app, replaceSameVersion = replace) { step -> Operations.update { it.copy(step = step) } }
                 done++
             } catch (e: Exception) {
                 errors += "${app.label}: ${e.message}"
@@ -84,7 +91,7 @@ class BackupWorker(context: Context, params: WorkerParameters) : CoroutineWorker
         }
         val summary = buildString {
             append("Backed up $done of ${apps.size} apps")
-            if (skipped > 0) append(", $skipped unchanged")
+            if (skipped > 0) append(", $skipped already backed up")
             if (errors.isNotEmpty()) append(", ${errors.size} failed")
         }
         finish(summary, errors)
@@ -96,6 +103,21 @@ class BackupWorker(context: Context, params: WorkerParameters) : CoroutineWorker
         if (engine.plannedParts(app.packageName).isNotEmpty()) return false
         val latest = engine.listBackups(app.packageName).firstOrNull() ?: return false
         return latest.meta.versionCode == app.versionCode && latest.meta.apks.isNotEmpty()
+    }
+
+    private suspend fun hasThisVersion(engine: BackupEngine, app: AppEntry) =
+        engine.listBackups(app.packageName).any { it.meta.versionCode == app.versionCode }
+
+    private fun readChoice(): BackupChoice? {
+        val existing = inputData.getString(KEY_EXISTING) ?: return null
+        return BackupChoice(
+            apk = inputData.getBoolean(KEY_APK, true),
+            data = inputData.getBoolean(KEY_DATA, false),
+            externalData = inputData.getBoolean(KEY_EXT_DATA, false),
+            obb = inputData.getBoolean(KEY_OBB, false),
+            permissions = inputData.getBoolean(KEY_PERMISSIONS, false),
+            existing = ExistingBackup.valueOf(existing),
+        )
     }
 
     private fun finish(summary: String, errors: List<String>) {
@@ -112,6 +134,12 @@ class BackupWorker(context: Context, params: WorkerParameters) : CoroutineWorker
 
     companion object {
         const val KEY_SCHEDULED = "scheduled"
+        private const val KEY_APK = "apk"
+        private const val KEY_DATA = "data"
+        private const val KEY_EXT_DATA = "ext_data"
+        private const val KEY_OBB = "obb"
+        private const val KEY_PERMISSIONS = "permissions"
+        private const val KEY_EXISTING = "existing"
         private const val NOTIF_PROGRESS = 1
         private const val NOTIF_RESULT = 2
         private const val WORK_PERIODIC = "scheduled_backup"
@@ -121,9 +149,19 @@ class BackupWorker(context: Context, params: WorkerParameters) : CoroutineWorker
         private fun readSelection(ctx: Context) =
             selectionFile(ctx).takeIf { it.exists() }?.readLines()?.filter { it.isNotBlank() }.orEmpty()
 
-        fun runNow(ctx: Context, packages: List<String>) {
+        fun runNow(ctx: Context, packages: List<String>, choice: BackupChoice) {
             selectionFile(ctx).writeText(packages.joinToString("\n"))
             val req = OneTimeWorkRequestBuilder<BackupWorker>()
+                .setInputData(
+                    workDataOf(
+                        KEY_APK to choice.apk,
+                        KEY_DATA to choice.data,
+                        KEY_EXT_DATA to choice.externalData,
+                        KEY_OBB to choice.obb,
+                        KEY_PERMISSIONS to choice.permissions,
+                        KEY_EXISTING to choice.existing.name,
+                    )
+                )
                 .setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
                 .build()
             WorkManager.getInstance(ctx).enqueueUniqueWork(WORK_MANUAL, ExistingWorkPolicy.KEEP, req)

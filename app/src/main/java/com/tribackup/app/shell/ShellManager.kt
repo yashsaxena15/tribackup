@@ -29,7 +29,8 @@ object ShellManager {
         val shizukuRunning: Boolean = false,
         val shizukuGranted: Boolean = false,
         val shizukuUid: Int = -1,
-        val checking: Boolean = false,
+        // True until the first check finishes, so the UI does not claim "not installed" early.
+        val checking: Boolean = true,
         val error: String? = null,
     ) {
         /** The user asked for a specific mode but the device can't provide it. */
@@ -107,7 +108,7 @@ object ShellManager {
                     }
                     // Sanity check: the shell must actually run commands.
                     if (shell != null) {
-                        val r = shell.exec("id")
+                        val r = shell.test()
                         Log.i(TAG, "Active ${shell.mode}: ${r.out.trim()}")
                         if (!r.ok) {
                             error = "Shell test failed: $r"

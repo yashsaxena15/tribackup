@@ -38,6 +38,10 @@ object Operations {
 class BackupRepository(private val context: Context) {
     val settings = SettingsRepository(context)
 
+    /** The backups in the chosen storage, or null if no location is set. */
+    suspend fun catalog(): BackupCatalog? =
+        StorageFactory.create(context, settings.current())?.let(::BackupCatalog)
+
     /** Builds an engine from current settings, the active mode and the chosen storage. */
     suspend fun engine(interactive: Boolean = false, s: AppSettings? = null): BackupEngine {
         val cfg = s ?: settings.current()

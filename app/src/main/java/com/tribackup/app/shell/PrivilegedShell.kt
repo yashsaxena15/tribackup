@@ -2,6 +2,11 @@ package com.tribackup.app.shell
 
 import java.io.InputStream
 import java.io.OutputStream
+import java.util.concurrent.ExecutionException
+import java.util.concurrent.FutureTask
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
+import kotlin.concurrent.thread
 
 /** The three operating modes. Each one unlocks a different set of backup features. */
 enum class PrivilegeMode(val label: String) {
@@ -51,6 +56,23 @@ interface PrivilegedShell {
 
     /** stdin of [cmd] as a stream. close() waits for the process and throws if it failed. */
     fun openWrite(cmd: String): OutputStream
+}
+
+/**
+ * Runs `id` to prove the shell works. Uses its own thread because a stuck Shizuku server
+ * blocks the binder call and ignores interruption.
+ */
+internal fun PrivilegedShell.test(timeoutSec: Long = 10): ShellResult {
+    val task = FutureTask { exec("id") }
+    thread(isDaemon = true, name = "shell-test") { task.run() }
+    return try {
+        task.get(timeoutSec, TimeUnit.SECONDS)
+    } catch (_: TimeoutException) {
+        ShellResult(124, "", "no reply within $timeoutSec s")
+    } catch (e: ExecutionException) {
+        val cause = e.cause ?: e
+        ShellResult(-1, "", "${cause.javaClass.simpleName}: ${cause.message}")
+    }
 }
 
 /** Single-quote a value for safe use in a shell command line. */

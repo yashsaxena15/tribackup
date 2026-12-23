@@ -9,23 +9,33 @@ import androidx.lifecycle.viewModelScope
 import com.tribackup.app.App
 import com.tribackup.app.backup.AppEntry
 import com.tribackup.app.backup.AppScanner
+import com.tribackup.app.backup.BackupChoice
+import com.tribackup.app.backup.BackupMeta
 import com.tribackup.app.backup.BackupRef
+import com.tribackup.app.backup.BackupStatus
 import com.tribackup.app.backup.BackupWorker
 import com.tribackup.app.backup.Operations
+import com.tribackup.app.backup.PartSizes
 import com.tribackup.app.backup.RestoreOptions
+import com.tribackup.app.backup.measureParts
 import com.tribackup.app.settings.AppSettings
 import com.tribackup.app.settings.SecretStore
 import com.tribackup.app.settings.StorageType
 import com.tribackup.app.shell.ShellManager
 import com.tribackup.app.storage.StorageFactory
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -43,9 +53,28 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private val _loadingApps = MutableStateFlow(false)
     val loadingApps = _loadingApps.asStateFlow()
 
-    /** Packages that have backups in storage but are not installed. */
-    private val _archived = MutableStateFlow<List<String>>(emptyList())
-    val archived = _archived.asStateFlow()
+    /** Newest backup per package, filled in while the storage is being read. */
+    private val _statuses = MutableStateFlow<Map<String, BackupStatus>>(emptyMap())
+    val statuses = _statuses.asStateFlow()
+    private val _loadingStatuses = MutableStateFlow(false)
+    val loadingStatuses = _loadingStatuses.asStateFlow()
+    private var statusJob: Job? = null
+
+    /** Newest backup of each package that is no longer installed. */
+    val archived: StateFlow<List<BackupMeta>> = combine(_apps, _statuses) { apps, statuses ->
+        if (apps.isEmpty()) return@combine emptyList()
+        val installed = apps.map { it.packageName }.toSet()
+        // System apps may be hidden from the list, so ask Android as well.
+        statuses.values.map { it.latest }
+            .filter { it.packageName !in installed && AppScanner.get(ctx, it.packageName) == null }
+            .sortedBy { it.label.lowercase() }
+    }.flowOn(Dispatchers.IO).stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    /** An open backup sheet. [sizes] is only measured for a single app. */
+    data class BackupRequest(val packages: List<String>, val sizes: PartSizes? = null)
+
+    private val _request = MutableStateFlow<BackupRequest?>(null)
+    val request = _request.asStateFlow()
 
     val selected = MutableStateFlow<Set<String>>(emptySet())
 
@@ -55,7 +84,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     data class Detail(
         val packageName: String,
         val label: String,
-        val installed: Boolean,
+        val app: AppEntry?,
+        val sizes: PartSizes? = null,
         val loading: Boolean = true,
         val backups: List<BackupRef> = emptyList(),
         val error: String? = null,
@@ -71,6 +101,16 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             BackupWorker.applySchedule(ctx, s)
             refreshApps()
         }
+        viewModelScope.launch {
+            var wasRunning = false
+            progress.collect {
+                if (wasRunning && !it.running) {
+                    refreshStatuses()
+                    if (_detail.value != null) loadDetail()
+                }
+                wasRunning = it.running
+            }
+        }
     }
 
     private fun toast(msg: String) {
@@ -80,20 +120,32 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun refreshApps() {
         viewModelScope.launch {
             _loadingApps.value = true
-            val s = settings.value
+            val s = repo.settings.current()
             _apps.value = withContext(Dispatchers.IO) { AppScanner.scan(ctx, s.includeSystemApps) }
             _loadingApps.value = false
-            refreshArchived()
+            refreshStatuses()
         }
     }
 
-    private suspend fun refreshArchived() {
-        if (!settings.value.storageConfigured) return
-        runCatching {
-            val engine = repo.engine()
-            val installed = _apps.value.map { it.packageName }.toSet()
-            engine.listBackedUpPackages().filter { it !in installed }
-        }.onSuccess { _archived.value = it }
+    private fun refreshStatuses() {
+        statusJob?.cancel()
+        statusJob = viewModelScope.launch {
+            _loadingStatuses.value = true
+            try {
+                val catalog = repo.catalog()
+                val packages = catalog?.packages().orEmpty()
+                _statuses.update { old -> old.filterKeys { it in packages } }
+                for (pkg in packages) {
+                    val status = catalog?.status(pkg)
+                    _statuses.update { if (status != null) it + (pkg to status) else it - pkg }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                toast("Can't read existing backups: ${e.message}")
+            }
+            _loadingStatuses.value = false
+        }
     }
 
     fun recheckMode() {
@@ -110,18 +162,42 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         selected.value = if (selected.value.containsAll(pkgs)) emptySet() else pkgs.toSet()
     }
 
-    fun backup(pkgs: Collection<String>) {
+    /** Opens the sheet that asks what to back up. */
+    fun requestBackup(pkgs: Collection<String>) {
         val s = settings.value
         if (!s.storageConfigured) return toast("Choose a backup location in Settings first")
         if (s.encryption && !s.hasPassword) return toast("Set an encryption password first")
         if (pkgs.isEmpty()) return toast("Nothing selected")
         if (progress.value.running) return toast("A backup is already running")
-        BackupWorker.runNow(ctx, pkgs.toList())
-        selected.value = emptySet()
-        toast("Backup started for ${pkgs.size} app(s)")
+        val req = BackupRequest(pkgs.toList())
+        _request.value = req
+        val app = _apps.value.firstOrNull { it.packageName == pkgs.singleOrNull() } ?: return
+        viewModelScope.launch {
+            val sizes = measure(app)
+            _request.update { if (it === req) req.copy(sizes = sizes) else it }
+        }
     }
 
-    fun backupAll() = backup(_apps.value.map { it.packageName })
+    private suspend fun measure(app: AppEntry): PartSizes = withContext(Dispatchers.IO) {
+        val skipCache = repo.settings.current().excludeCache
+        runCatching { measureParts(app, ShellManager.current(), skipCache) }
+            .getOrElse { measureParts(app, null, skipCache) }
+    }
+
+    fun dismissRequest() {
+        _request.value = null
+    }
+
+    fun startBackup(choice: BackupChoice) {
+        val pkgs = _request.value?.packages ?: return
+        _request.value = null
+        if (progress.value.running) return toast("A backup is already running")
+        BackupWorker.runNow(ctx, pkgs, choice)
+        selected.value = emptySet()
+        toast(if (pkgs.size == 1) "Backup started" else "Backup started for ${pkgs.size} apps")
+    }
+
+    fun backupAll() = requestBackup(_apps.value.map { it.packageName })
 
     fun cancelBackup() {
         BackupWorker.cancel(ctx)
@@ -132,17 +208,23 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun openDetail(pkg: String) {
         val app = _apps.value.firstOrNull { it.packageName == pkg }
-        _detail.value = Detail(pkg, app?.label ?: pkg, installed = app != null)
+        _detail.value = Detail(pkg, app?.label ?: _statuses.value[pkg]?.latest?.label ?: pkg, app)
         loadDetail()
+        if (app != null) viewModelScope.launch {
+            val sizes = measure(app)
+            _detail.update { if (it?.packageName == pkg) it.copy(sizes = sizes) else it }
+        }
     }
 
     private fun loadDetail() {
         val d = _detail.value ?: return
         viewModelScope.launch {
-            _detail.value = d.copy(loading = true, error = null)
-            runCatching { repo.engine().listBackups(d.packageName) }
-                .onSuccess { list -> _detail.value = _detail.value?.copy(loading = false, backups = list) }
-                .onFailure { e -> _detail.value = _detail.value?.copy(loading = false, error = e.message) }
+            fun set(change: (Detail) -> Detail) =
+                _detail.update { if (it?.packageName == d.packageName) change(it) else it }
+            set { it.copy(loading = true, error = null) }
+            runCatching { repo.catalog()?.list(d.packageName).orEmpty() }
+                .onSuccess { list -> set { it.copy(loading = false, backups = list) } }
+                .onFailure { e -> set { it.copy(loading = false, error = e.message) } }
         }
     }
 
@@ -177,9 +259,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun deleteBackup(ref: BackupRef) {
         viewModelScope.launch {
-            runCatching { repo.engine().delete(ref) }
+            runCatching { repo.catalog()?.delete(ref) }
                 .onFailure { toast("Delete failed: ${it.message}") }
             loadDetail()
+            refreshStatuses()
         }
     }
 
@@ -194,6 +277,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             val after = repo.settings.current()
             if (after.mode != before.mode) ShellManager.resolve(ctx, after.mode, interactive = true)
             if (after.includeSystemApps != before.includeSystemApps) refreshApps()
+            val moved = after.storageType != before.storageType || after.localTreeUri != before.localTreeUri ||
+                after.webdavUrl != before.webdavUrl || after.webdavUser != before.webdavUser
+            if (moved) {
+                _statuses.value = emptyMap()
+                refreshStatuses()
+            }
             BackupWorker.applySchedule(ctx, after)
         }
     }
@@ -206,7 +295,6 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
         runCatching { ctx.contentResolver.takePersistableUriPermission(uri, flags) }
         update { it.copy(storageType = StorageType.LOCAL, localTreeUri = uri.toString()) }
-        refreshApps()
     }
 
     fun setWebDav(url: String, user: String, password: String?) = update {

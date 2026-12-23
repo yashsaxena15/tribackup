@@ -246,24 +246,22 @@ class BackupEngine(
         val target = partDir(part.type, pkg)
         val isInternal = part.type == PartType.DATA || part.type == PartType.DE_DATA
 
+        // App data is unpacked next to the current data and swapped in only once all of it is there:
+        // a wrong password or a lost connection must not cost the person what the app has now.
+        val unpackTo = if (isInternal) "$target/$STAGING" else target
         if (isInternal) {
-            // Clear current data but keep the lib symlink owned by the system.
-            val existing = listEntries(sh, target, setOf("lib")) ?: throw IOException("$target not found")
-            if (existing.isNotEmpty()) {
-                sh.exec("cd ${q(target)} && rm -rf " + existing.joinToString(" ") { q(it) })
-            }
-        } else {
-            sh.exec("mkdir -p ${q(target)}")
+            listEntries(sh, target, emptySet()) ?: throw IOException("$target not found")
+            sh.exec("rm -rf ${q(unpackTo)}")
         }
+        sh.exec("mkdir -p ${q(unpackTo)}").let { if (!it.ok) throw IOException("Can't write to $target: $it") }
 
-        storage.readFile("$dir/${part.file}") { raw ->
-            var input: InputStream = raw
-            if (meta.encrypted) {
-                input = BackupCrypto.decrypt(input, password ?: throw IOException("Backup is encrypted; set the password in Settings"))
-            }
-            if (meta.compression == "zstd") input = ZstdInputStream(input)
-            sh.openWrite("tar -xf - -C ${q(target)}").use { o -> input.copyTo(o, BUF) }
+        try {
+            unpack(sh, meta, "$dir/${part.file}", unpackTo)
+        } catch (e: Throwable) {
+            if (isInternal) withContext(NonCancellable) { sh.exec("rm -rf ${q(unpackTo)}") }
+            throw e
         }
+        if (isInternal) swapIn(sh, target)
 
         if (mode == PrivilegeMode.ROOT) {
             if (isInternal) {
@@ -280,6 +278,30 @@ class BackupEngine(
                 sh.exec("[ -d ${q(media)} ] && chown -R $uid:$gid ${q(media)} && restorecon -RF ${q(media)}")
             }
         }
+    }
+
+    /** Unpacks one archive of a backup into [into]. */
+    private suspend fun unpack(sh: PrivilegedShell, meta: BackupMeta, file: String, into: String) {
+        storage.readFile(file) { raw ->
+            var input: InputStream = raw
+            if (meta.encrypted) {
+                input = BackupCrypto.decrypt(input, password ?: throw IOException("Backup is encrypted; set the password in Settings"))
+            }
+            if (meta.compression == "zstd") input = ZstdInputStream(input)
+            sh.openWrite("tar -xf - -C ${q(into)}").use { o -> input.copyTo(o, BUF) }
+        }
+    }
+
+    /** Replaces the data in [target] with what was unpacked, keeping the system's lib symlink. */
+    private fun swapIn(sh: PrivilegedShell, target: String) {
+        val fresh = listEntries(sh, "$target/$STAGING", emptySet()) ?: throw IOException("Can't read the unpacked data")
+        val old = listEntries(sh, target, setOf("lib", STAGING)).orEmpty()
+        if (old.isNotEmpty()) sh.exec("cd ${q(target)} && rm -rf " + old.joinToString(" ") { q(it) })
+        if (fresh.isNotEmpty()) {
+            val moved = sh.exec("cd ${q("$target/$STAGING")} && mv -f " + fresh.joinToString(" ") { q(it) } + " ..")
+            if (!moved.ok) throw IOException("Couldn't move the restored data into place: $moved")
+        }
+        sh.exec("rmdir ${q("$target/$STAGING")}")
     }
 
     private fun installWithShell(sh: PrivilegedShell, apks: List<File>, savedInstaller: String?) {
@@ -328,6 +350,7 @@ class BackupEngine(
 
     companion object {
         private const val BUF = 256 * 1024
+        private const val STAGING = ".tribackup-restore"
 
         /** MIUI and HyperOS confirm each new app that the shell installs; updates go through silently. */
         fun phoneMayPrompt(context: Context, pkg: String): Boolean =

@@ -6,10 +6,14 @@ import android.app.NotificationManager
 import android.content.Context
 import com.tribackup.app.backup.BackupRepository
 import com.tribackup.app.shell.ShellManager
+import com.tribackup.app.telestore.TelegramAccount
 
 class App : Application() {
     lateinit var repo: BackupRepository
         private set
+
+    /** This phone's Telegram account, for backups straight to TeleStore's Telegram storage. */
+    val telegram by lazy { TelegramAccount(this) }
 
     override fun onCreate() {
         super.onCreate()
@@ -28,5 +32,6 @@ class App : Application() {
         const val CHANNEL_PROGRESS = "progress"
         const val CHANNEL_RESULT = "result"
         fun repo(context: Context) = (context.applicationContext as App).repo
+        fun telegram(context: Context) = (context.applicationContext as App).telegram
     }
 }

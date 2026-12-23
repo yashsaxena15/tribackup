@@ -20,7 +20,7 @@ enum class ModePreference(val label: String, val description: String) {
     NORMAL("Normal", "No special access; APKs only, installs ask for confirmation"),
 }
 
-enum class StorageType { LOCAL, WEBDAV }
+enum class StorageType { LOCAL, WEBDAV, TELESTORE }
 
 data class AppSettings(
     // Mode
@@ -49,6 +49,10 @@ data class AppSettings(
     val webdavUrl: String = "",
     val webdavUser: String = "",
     val webdavPasswordSealed: String? = null,
+    /** TeleStore: the server, the account and its sign-in token (sealed); backups go to Home › TriBackup. */
+    val telestoreUrl: String = "",
+    val telestoreUser: String = "",
+    val telestoreTokenSealed: String? = null,
 
     // Schedule
     val scheduleEnabled: Boolean = false,
@@ -67,6 +71,7 @@ data class AppSettings(
         get() = when (storageType) {
             StorageType.LOCAL -> localTreeUri != null
             StorageType.WEBDAV -> webdavUrl.isNotBlank()
+            StorageType.TELESTORE -> telestoreUrl.isNotBlank() && telestoreTokenSealed != null
         }
 }
 
@@ -95,6 +100,9 @@ class SettingsRepository(context: Context) {
         val webdavUrl = stringPreferencesKey("webdav_url")
         val webdavUser = stringPreferencesKey("webdav_user")
         val webdavPassword = stringPreferencesKey("webdav_password")
+        val telestoreUrl = stringPreferencesKey("telestore_url")
+        val telestoreUser = stringPreferencesKey("telestore_user")
+        val telestoreToken = stringPreferencesKey("telestore_token")
         val scheduleEnabled = booleanPreferencesKey("schedule_enabled")
         val scheduleInterval = intPreferencesKey("schedule_interval")
         val scheduleCharging = booleanPreferencesKey("schedule_charging")
@@ -135,6 +143,9 @@ class SettingsRepository(context: Context) {
             webdavUrl = this[K.webdavUrl] ?: d.webdavUrl,
             webdavUser = this[K.webdavUser] ?: d.webdavUser,
             webdavPasswordSealed = this[K.webdavPassword],
+            telestoreUrl = this[K.telestoreUrl] ?: d.telestoreUrl,
+            telestoreUser = this[K.telestoreUser] ?: d.telestoreUser,
+            telestoreTokenSealed = this[K.telestoreToken],
             scheduleEnabled = this[K.scheduleEnabled] ?: d.scheduleEnabled,
             scheduleIntervalHours = this[K.scheduleInterval] ?: d.scheduleIntervalHours,
             scheduleRequireCharging = this[K.scheduleCharging] ?: d.scheduleRequireCharging,
@@ -170,6 +181,9 @@ class SettingsRepository(context: Context) {
         this[K.webdavUrl] = s.webdavUrl
         this[K.webdavUser] = s.webdavUser
         setOrRemove(K.webdavPassword, s.webdavPasswordSealed)
+        this[K.telestoreUrl] = s.telestoreUrl
+        this[K.telestoreUser] = s.telestoreUser
+        setOrRemove(K.telestoreToken, s.telestoreTokenSealed)
         this[K.scheduleEnabled] = s.scheduleEnabled
         this[K.scheduleInterval] = s.scheduleIntervalHours
         this[K.scheduleCharging] = s.scheduleRequireCharging

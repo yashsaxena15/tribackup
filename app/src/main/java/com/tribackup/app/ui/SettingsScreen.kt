@@ -44,6 +44,7 @@ fun SettingsScreen(vm: MainViewModel) {
     val mode = shell.active
     var showPassword by remember { mutableStateOf(false) }
     var showWebDav by remember { mutableStateOf(false) }
+    var showTeleStore by remember { mutableStateOf(false) }
     var showInterval by remember { mutableStateOf(false) }
 
     val pickFolder = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
@@ -100,12 +101,24 @@ fun SettingsScreen(vm: MainViewModel) {
         item { Section("Backup location") }
         item { RadioRow("Local folder", "Internal storage, SD card or USB drive", s.storageType == StorageType.LOCAL) { vm.update { it.copy(storageType = StorageType.LOCAL) } } }
         item { RadioRow("WebDAV", "Nextcloud, ownCloud, NAS or any WebDAV server", s.storageType == StorageType.WEBDAV) { vm.update { it.copy(storageType = StorageType.WEBDAV) } } }
-        if (s.storageType == StorageType.LOCAL) item {
-            ClickRow("Choose folder", s.localTreeUri?.let { Uri.decode(it).substringAfterLast(':').ifEmpty { "Root" } } ?: "Not set") {
-                pickFolder.launch(null)
+        item {
+            RadioRow("TeleStore (Telegram)", "Straight to your own Telegram, shown in TeleStore under Home › TriBackup", s.storageType == StorageType.TELESTORE) {
+                vm.update { it.copy(storageType = StorageType.TELESTORE) }
+                if (s.telestoreTokenSealed == null) showTeleStore = true
             }
-        } else item {
-            ClickRow("WebDAV server", s.webdavUrl.ifBlank { "Not set" }) { showWebDav = true }
+        }
+        when (s.storageType) {
+            StorageType.LOCAL -> item {
+                ClickRow("Choose folder", s.localTreeUri?.let { Uri.decode(it).substringAfterLast(':').ifEmpty { "Root" } } ?: "Not set") {
+                    pickFolder.launch(null)
+                }
+            }
+            StorageType.WEBDAV -> item {
+                ClickRow("WebDAV server", s.webdavUrl.ifBlank { "Not set" }) { showWebDav = true }
+            }
+            StorageType.TELESTORE -> item {
+                ClickRow("TeleStore account", if (s.telestoreTokenSealed != null) "${s.telestoreUser} · Telegram sign-in" else "Not signed in") { showTeleStore = true }
+            }
         }
         item { ClickRow("Test connection", null, vm::testStorage) }
 
@@ -114,7 +127,7 @@ fun SettingsScreen(vm: MainViewModel) {
         if (s.scheduleEnabled) {
             item { ClickRow("Repeat every", intervalLabel(s.scheduleIntervalHours)) { showInterval = true } }
             item { SwitchRow("Only while charging", null, s.scheduleRequireCharging) { v -> vm.update { it.copy(scheduleRequireCharging = v) } } }
-            item { SwitchRow("Only on Wi-Fi", "For WebDAV uploads", s.scheduleRequireUnmetered) { v -> vm.update { it.copy(scheduleRequireUnmetered = v) } } }
+            item { SwitchRow("Only on Wi-Fi", "For WebDAV and TeleStore uploads", s.scheduleRequireUnmetered) { v -> vm.update { it.copy(scheduleRequireUnmetered = v) } } }
             item { SwitchRow("Skip unchanged apps", "When only APKs are backed up, skip apps with no new version", s.scheduleSkipUnchanged) { v -> vm.update { it.copy(scheduleSkipUnchanged = v) } } }
         }
 
@@ -135,6 +148,7 @@ fun SettingsScreen(vm: MainViewModel) {
         showWebDav = false
         vm.setWebDav(url, user, pw)
     }
+    if (showTeleStore) TeleStoreScreen(vm, onClose = { showTeleStore = false })
     if (showInterval) {
         val options = listOf(6, 12, 24, 48, 72, 168)
         AlertDialog(

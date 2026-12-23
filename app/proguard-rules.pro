@@ -18,3 +18,7 @@
 -dontwarn org.conscrypt.**
 -dontwarn org.bouncycastle.**
 -dontwarn org.openjsse.**
+
+# TDLib's native side calls back into its Java classes
+-keep class org.drinkless.tdlib.** { *; }
+-dontwarn androidx.annotation.**

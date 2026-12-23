@@ -179,7 +179,7 @@ class BackupWorker(context: Context, params: WorkerParameters) : CoroutineWorker
                 return
             }
             val network = when {
-                s.storageType != StorageType.WEBDAV -> NetworkType.NOT_REQUIRED
+                s.storageType == StorageType.LOCAL -> NetworkType.NOT_REQUIRED
                 s.scheduleRequireUnmetered -> NetworkType.UNMETERED
                 else -> NetworkType.CONNECTED
             }

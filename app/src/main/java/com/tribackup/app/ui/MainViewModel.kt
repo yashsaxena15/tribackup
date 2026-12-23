@@ -24,6 +24,8 @@ import com.tribackup.app.settings.SecretStore
 import com.tribackup.app.settings.StorageType
 import com.tribackup.app.shell.ShellManager
 import com.tribackup.app.storage.StorageFactory
+import com.tribackup.app.telestore.TeleStoreClient
+import com.tribackup.app.telestore.TsDirectConfig
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -295,7 +297,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             if (after.mode != before.mode) ShellManager.resolve(ctx, after.mode, interactive = true)
             if (after.includeSystemApps != before.includeSystemApps) refreshApps()
             val moved = after.storageType != before.storageType || after.localTreeUri != before.localTreeUri ||
-                after.webdavUrl != before.webdavUrl || after.webdavUser != before.webdavUser
+                after.webdavUrl != before.webdavUrl || after.webdavUser != before.webdavUser ||
+                after.telestoreUrl != before.telestoreUrl || after.telestoreTokenSealed != before.telestoreTokenSealed
             if (moved) {
                 _statuses.value = emptyMap()
                 refreshStatuses()
@@ -321,6 +324,63 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             webdavUser = user.trim(),
             webdavPasswordSealed = password?.let(SecretStore::seal) ?: it.webdavPasswordSealed,
         )
+    }
+
+    // ---- TeleStore (Telegram) ----
+
+    val telegram = App.telegram(app)
+
+    /** Signs in to TeleStore, keeps the token sealed, and starts Telegram on this phone. */
+    suspend fun signInTeleStore(server: String, user: String, password: String) {
+        val client = TeleStoreClient(server, null)
+        val reply = client.login(user, password)
+        val authed = TeleStoreClient(server, reply.token)
+        val sealed = SecretStore.seal(reply.token)
+        update {
+            it.copy(
+                storageType = StorageType.TELESTORE,
+                telestoreUrl = authed.baseUrl.toString(),
+                telestoreUser = reply.username ?: user.trim(),
+                telestoreTokenSealed = sealed,
+            )
+        }
+        if (telegram.available) telegram.start(authed.directConfig()) else telegram.start(TsDirectConfig(0, ""))
+    }
+
+    /** Starts Telegram with TeleStore's app ID (a saved Telegram session signs in by itself). */
+    suspend fun startTelegram() {
+        val s = repo.settings.current()
+        val token = s.telestoreTokenSealed?.let(SecretStore::open) ?: return
+        if (!telegram.available) return telegram.start(TsDirectConfig(0, ""))
+        telegram.start(TeleStoreClient(s.telestoreUrl, token).directConfig())
+    }
+
+    /** What TeleStore still needs before backups can go to Telegram, or null when it's ready. */
+    suspend fun teleStoreMissing(): String? {
+        val s = repo.settings.current()
+        val token = s.telestoreTokenSealed?.let(SecretStore::open) ?: return null
+        val client = TeleStoreClient(s.telestoreUrl, token)
+        return when {
+            client.profile().telegramId == null -> "Connect your Telegram account to TeleStore first (TeleStore › Account › Connect Telegram)."
+            client.storageChat() == null -> "Set up your TeleStore storage channel first (TeleStore › Account › Index chat)."
+            else -> null
+        }
+    }
+
+    fun signOutTeleStore() {
+        viewModelScope.launch {
+            val s = repo.settings.current()
+            s.telestoreTokenSealed?.let(SecretStore::open)?.let { TeleStoreClient(s.telestoreUrl, it).logout() }
+            runCatching { telegram.signOut() }
+            update { it.copy(telestoreTokenSealed = null, storageType = if (it.storageType == StorageType.TELESTORE) StorageType.LOCAL else it.storageType) }
+        }
+    }
+
+    /** Sends a small test file to the chosen storage and deletes it; throws what went wrong. */
+    suspend fun testStorageNow(): String {
+        val storage = StorageFactory.create(ctx, repo.settings.current()) ?: throw IllegalStateException("No backup location set")
+        storage.test()
+        return "Connected: ${storage.displayName}"
     }
 
     fun testStorage() {

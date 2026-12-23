@@ -122,6 +122,7 @@ fun HomeScreen(vm: MainViewModel, onOpenSettings: () -> Unit) {
                 val where = when {
                     !s.storageConfigured -> "Not set"
                     s.storageType == StorageType.LOCAL -> "Local folder: " + Uri.decode(s.localTreeUri.orEmpty()).substringAfterLast(':')
+                    s.storageType == StorageType.TELESTORE -> "TeleStore (Telegram): ${s.telestoreUser} › Home › TriBackup"
                     else -> "WebDAV: ${s.webdavUrl}"
                 }
                 Text(where, style = MaterialTheme.typography.bodyMedium)

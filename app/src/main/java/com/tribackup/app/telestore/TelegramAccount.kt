@@ -119,6 +119,11 @@ class TelegramAccount(private val context: Context) {
         done.id shr 20 // TDLib numbers messages as the server's id × 2^20
     }
 
+    /** Deletes messages (ids as the TeleStore server knows them) from [chatId] for everyone. */
+    suspend fun deleteMessages(chatId: Long, ids: Collection<Long>) {
+        send(TdApi.DeleteMessages(chatId, ids.map { it shl 20 }.toLongArray(), true))
+    }
+
     private suspend fun awaitSent(pending: TdApi.Message, fileId: Int?, onProgress: (Long) -> Unit): TdApi.Message = coroutineScope {
         val progress = launch {
             if (fileId != null) updates.collect { u -> if (u is TdApi.UpdateFile && u.file.id == fileId) onProgress(u.file.remote.uploadedSize) }

@@ -8,11 +8,15 @@ import com.tribackup.app.telestore.TelegramAccount
 import com.tribackup.app.telestore.TgState
 import com.tribackup.app.telestore.TsDirectConfig
 import com.tribackup.app.telestore.TsItem
+import com.tribackup.app.telestore.TsPlan
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import java.io.FileInputStream
 import java.io.IOException
@@ -50,6 +54,11 @@ class TeleStoreStorage(
     }
 
     private suspend fun forget(folder: String) = lock.withLock { listings.remove(folder) }
+
+    /** Forgets [folder] and every folder above it: they may have just gained a new folder. */
+    private suspend fun forgetAlong(folder: String) = lock.withLock {
+        listings.keys.removeAll { folder == it || folder.startsWith("$it/") }
+    }
 
     private suspend fun find(path: String): TsItem? {
         if (splitPath(path).isEmpty()) return null
@@ -91,28 +100,69 @@ class TeleStoreStorage(
             if (size == 0L) throw IOException("$name is empty; Telegram can't store empty files.")
 
             // 2. Where it goes, then each piece as one message, then TeleStore saves it
-            if (madeFolders.add(folder)) client.createFolderPath(folder)
+            if (folder !in madeFolders) {
+                client.createFolderPath(folder)
+                madeFolders += folder
+                forgetAlong(folder)
+            }
             val plan = client.prepare(folder, name, size)
             if (plan.parts.size != pieces.files.size || plan.parts.sortedBy { it.index }.zip(pieces.files).any { (p, f) -> p.length != f.length() }) {
                 throw IOException("TeleStore cuts files differently than TriBackup expects. Update TriBackup.")
             }
             val messages = HashMap<Int, Long>()
             var before = 0L
-            for ((part, piece) in plan.parts.sortedBy { it.index }.zip(pieces.files)) {
-                val named = File(piece.parentFile, part.fileName).also { piece.renameTo(it) }
-                val done = before
-                messages[part.index] = telegram.sendDocument(plan.chatId, named, part.caption) { sent ->
-                    step("Sending $name to Telegram", done + sent, size)
+            try {
+                for ((part, piece) in plan.parts.sortedBy { it.index }.zip(pieces.files)) {
+                    val named = File(piece.parentFile, part.fileName).also { piece.renameTo(it) }
+                    val done = before
+                    messages[part.index] = telegram.sendDocument(plan.chatId, named, part.caption) { sent ->
+                        step("Sending $name to Telegram", done + sent, size)
+                    }
+                    named.delete()
+                    before += part.length
                 }
-                named.delete()
-                before += part.length
+                step("Saving $name in TeleStore", size, size)
+                save(path, plan, size, messages)
+            } catch (e: Throwable) {
+                withContext(NonCancellable) { withTimeoutOrNull(UNDO_MS) { undo(path, plan, messages.values) } }
+                throw e
             }
-            step("Saving $name in TeleStore", size, size)
-            client.complete(plan.path, plan.fileName, size, messages)
             forget(folder)
             Unit
         } finally {
             staging.deleteRecursively()
+        }
+    }
+
+    /** Has TeleStore save the sent file. Tries again when the server or the connection is the problem. */
+    private suspend fun save(path: String, plan: TsPlan, size: Long, messages: Map<Int, Long>) {
+        for (wait in SAVE_WAITS_MS + null) {
+            try {
+                client.complete(plan.path, plan.fileName, size, messages)
+                return
+            } catch (e: TeleStoreException) {
+                val mayBeSaved = e.status == 0 || e.status == 409 || e.status >= 500
+                if (!mayBeSaved) throw e
+                // The answer may have been lost after the file was saved
+                forget(parentOf(path))
+                if (runCatching { find(path) }.getOrNull()?.size == size) return
+                if (wait == null || e.status == 409) throw e
+                delay(wait)
+            }
+        }
+    }
+
+    /**
+     * Takes back what a failed upload left in the Telegram channel. Messages are deleted only once
+     * TeleStore says it has no such file, so a saved file never loses its messages.
+     */
+    private suspend fun undo(path: String, plan: TsPlan, messages: Collection<Long>) {
+        if (messages.isEmpty()) return
+        runCatching {
+            forget(parentOf(path))
+            val saved = find(path)
+            if (saved != null) client.delete(saved.id) else telegram.deleteMessages(plan.chatId, messages)
+            forget(parentOf(path))
         }
     }
 
@@ -269,5 +319,8 @@ class TeleStoreStorage(
         /** Up to this size a file comes through the server (one request, no Telegram cache). */
         const val SMALL = 4L shl 20
         const val SPACE_MARGIN = 64L shl 20
+        /** Waits between tries to save a sent file. */
+        val SAVE_WAITS_MS = listOf(3_000L, 15_000L, 45_000L)
+        const val UNDO_MS = 60_000L
     }
 }

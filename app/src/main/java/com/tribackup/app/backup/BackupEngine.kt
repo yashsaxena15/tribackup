@@ -11,6 +11,7 @@ import com.tribackup.app.shell.PrivilegedShell
 import com.tribackup.app.shell.q
 import com.tribackup.app.storage.BackupStorage
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.IOException
@@ -92,6 +93,21 @@ class BackupEngine(
         val pkg = app.packageName
         val id = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
         val dir = Layout.backupDir(pkg, id)
+        val meta = try {
+            write(app, dir, onStep)
+        } catch (e: Throwable) {
+            // Take a half-written backup away again, also when the person cancelled it.
+            withContext(NonCancellable) { runCatching { storage.deleteRecursive(dir) } }
+            throw e
+        }
+        if (replaceSameVersion) deleteReplacedBy(id, meta)
+        prune(pkg)
+        meta
+    }
+
+    /** Writes everything into [dir]. meta.json comes last: a backup without it never finished. */
+    private suspend fun write(app: AppEntry, dir: String, onStep: (String) -> Unit): BackupMeta {
+        val pkg = app.packageName
         var total = 0L
 
         val apkNames = mutableListOf<String>()
@@ -148,9 +164,7 @@ class BackupEngine(
             sizeBytes = total,
         )
         storage.writeFile("$dir/meta.json") { it.write(BackupJson.encodeToString(BackupMeta.serializer(), meta).toByteArray()) }
-        if (replaceSameVersion) deleteReplacedBy(id, meta)
-        prune(pkg)
-        meta
+        return meta
     }
 
     /** Deletes older backups of the same version, but only those with nothing [new] lacks. */
@@ -164,10 +178,14 @@ class BackupEngine(
         }.forEach { catalog.delete(it) }
     }
 
-    /** Deletes the oldest backups beyond the "keep" setting. */
+    /**
+     * Deletes the oldest backups beyond the "keep" setting. Folders without meta.json are backups
+     * that never finished: they must not count, or they would push out good ones.
+     */
     suspend fun prune(pkg: String) {
-        val ids = storage.listDirs(Layout.appDir(pkg)).sortedDescending()
-        ids.drop(settings.keepBackups.coerceAtLeast(1)).forEach {
+        val finished = storage.listDirs(Layout.appDir(pkg)).sortedDescending()
+            .filter { storage.exists("${Layout.backupDir(pkg, it)}/meta.json") }
+        finished.drop(settings.keepBackups.coerceAtLeast(1)).forEach {
             storage.deleteRecursive(Layout.backupDir(pkg, it))
         }
     }

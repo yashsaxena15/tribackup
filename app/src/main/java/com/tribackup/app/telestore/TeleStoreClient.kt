@@ -230,7 +230,10 @@ class TeleStoreClient(server: String, private val token: String?) {
         /** "telestore.example.com" or a full address, as an http(s) URL ending in "/". */
         fun normalize(server: String): HttpUrl {
             var s = server.trim()
-            if (!s.startsWith("http://") && !s.startsWith("https://")) s = "https://$s"
+            if (s.startsWith("http://", ignoreCase = true)) {
+                throw TeleStoreException(0, "Android blocks http:// addresses because they aren't encrypted. Use your server's https:// address.")
+            }
+            if (!s.startsWith("https://", ignoreCase = true)) s = "https://$s"
             if (!s.endsWith("/")) s += "/"
             return s.toHttpUrl()
         }

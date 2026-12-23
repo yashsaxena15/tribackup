@@ -42,16 +42,10 @@ class BackupEngine(
 ) {
     val mode: PrivilegeMode = shell?.mode ?: PrivilegeMode.NORMAL
 
-    private val userId = android.os.Process.myUid() / 100_000
+    private val userId = currentUserId
+    private val catalog = BackupCatalog(storage)
 
     private data class PartSpec(val type: PartType, val dir: String, val skip: Set<String>)
-
-    private fun dirFor(type: PartType, pkg: String) = when (type) {
-        PartType.DATA -> "/data/user/$userId/$pkg"
-        PartType.DE_DATA -> "/data/user_de/$userId/$pkg"
-        PartType.EXTERNAL_DATA -> "/storage/emulated/$userId/Android/data/$pkg"
-        PartType.OBB -> "/storage/emulated/$userId/Android/obb/$pkg"
-    }
 
     /** The data parts this mode and these settings will back up (APKs not included). */
     fun plannedParts(pkg: String): List<PartType> = buildList {
@@ -66,7 +60,7 @@ class BackupEngine(
         val cache = if (settings.excludeCache) setOf("cache", "code_cache") else emptySet()
         // lib is a symlink to the installed native libraries; never back it up or overwrite it.
         val skip = if (type == PartType.DATA || type == PartType.DE_DATA) cache + "lib" else cache
-        return PartSpec(type, dirFor(type, pkg), skip)
+        return PartSpec(type, partDir(type, pkg), skip)
     }
 
     /** Top-level entries of [dir] minus [skip], or null if the folder doesn't exist. */
@@ -92,7 +86,11 @@ class BackupEngine(
         shell?.openRead("cat ${q(path)}") ?: throw e
     }
 
-    suspend fun backup(app: AppEntry, onStep: (String) -> Unit = {}): BackupMeta = withContext(Dispatchers.IO) {
+    suspend fun backup(
+        app: AppEntry,
+        replaceSameVersion: Boolean = false,
+        onStep: (String) -> Unit = {},
+    ): BackupMeta = withContext(Dispatchers.IO) {
         val pkg = app.packageName
         val id = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
         val dir = Layout.backupDir(pkg, id)
@@ -151,8 +149,20 @@ class BackupEngine(
             sizeBytes = total,
         )
         storage.writeFile("$dir/meta.json") { it.write(BackupJson.encodeToString(BackupMeta.serializer(), meta).toByteArray()) }
+        if (replaceSameVersion) deleteReplacedBy(id, meta)
         prune(pkg)
         meta
+    }
+
+    /** Deletes older backups of the same version, but only those with nothing [new] lacks. */
+    private suspend fun deleteReplacedBy(newId: String, new: BackupMeta) {
+        val newParts = new.parts.map { it.type }.toSet()
+        catalog.list(new.packageName).filter { (id, old) ->
+            id != newId && old.versionCode == new.versionCode &&
+                (old.apks.isEmpty() || new.apks.isNotEmpty()) &&
+                old.parts.all { it.type in newParts } &&
+                (old.permissions.isEmpty() || settings.backupPermissions)
+        }.forEach { catalog.delete(it) }
     }
 
     /** Deletes the oldest backups beyond the "keep" setting. */
@@ -163,20 +173,7 @@ class BackupEngine(
         }
     }
 
-    suspend fun listBackups(pkg: String): List<BackupRef> = withContext(Dispatchers.IO) {
-        storage.listDirs(Layout.appDir(pkg)).sortedDescending().mapNotNull { id ->
-            runCatching {
-                val meta = storage.readFile("${Layout.backupDir(pkg, id)}/meta.json") {
-                    BackupJson.decodeFromString(BackupMeta.serializer(), it.readBytes().decodeToString())
-                }
-                BackupRef(id, meta)
-            }.getOrNull()
-        }
-    }
-
-    suspend fun listBackedUpPackages(): List<String> = storage.listDirs(Layout.APPS).sorted()
-
-    suspend fun delete(ref: BackupRef) = storage.deleteRecursive(Layout.backupDir(ref.meta.packageName, ref.id))
+    suspend fun listBackups(pkg: String): List<BackupRef> = catalog.list(pkg)
 
     suspend fun restore(ref: BackupRef, opts: RestoreOptions, onStep: (String) -> Unit = {}) = withContext(Dispatchers.IO) {
         val meta = ref.meta
@@ -228,7 +225,7 @@ class BackupEngine(
 
     private suspend fun restorePart(sh: PrivilegedShell, meta: BackupMeta, dir: String, part: BackupPart, uid: Int) {
         val pkg = meta.packageName
-        val target = dirFor(part.type, pkg)
+        val target = partDir(part.type, pkg)
         val isInternal = part.type == PartType.DATA || part.type == PartType.DE_DATA
 
         if (isInternal) {

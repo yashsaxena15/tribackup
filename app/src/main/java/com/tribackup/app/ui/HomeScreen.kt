@@ -23,6 +23,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -37,6 +38,8 @@ fun HomeScreen(vm: MainViewModel, onOpenSettings: () -> Unit) {
     val shell by vm.shellState.collectAsStateWithLifecycle()
     val s by vm.settings.collectAsStateWithLifecycle()
     val apps by vm.apps.collectAsStateWithLifecycle()
+    val statuses by vm.statuses.collectAsStateWithLifecycle()
+    val checking by vm.loadingStatuses.collectAsStateWithLifecycle()
     val progress by vm.progress.collectAsStateWithLifecycle()
     val ctx = LocalContext.current
 
@@ -139,12 +142,30 @@ fun HomeScreen(vm: MainViewModel, onOpenSettings: () -> Unit) {
             }
         }
 
+        // New apps, and apps updated since their last backup.
+        val pending = remember(apps, statuses) {
+            apps.filter { statuses[it.packageName]?.latest?.versionCode != it.versionCode }.map { it.packageName }
+        }
         Button(
+            onClick = { vm.requestBackup(pending) },
+            enabled = !progress.running && !checking && pending.isNotEmpty(),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text(
+                when {
+                    checking -> "Checking existing backups…"
+                    apps.isEmpty() -> "Loading apps…"
+                    pending.isEmpty() -> "Every app is backed up"
+                    else -> "Back up ${pending.size} new or updated apps…"
+                }
+            )
+        }
+        OutlinedButton(
             onClick = vm::backupAll,
             enabled = !progress.running && apps.isNotEmpty(),
             modifier = Modifier.fillMaxWidth(),
         ) {
-            Text("Back up all ${apps.size} apps")
+            Text("Back up all ${apps.size} apps…")
         }
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(

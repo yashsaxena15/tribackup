@@ -53,7 +53,9 @@ class BackupWorker(context: Context, params: WorkerParameters) : CoroutineWorker
         val repo = App.repo(ctx)
         val saved = repo.settings.current()
         val choice = if (scheduled) null else readChoice()
-        val s = choice?.applyTo(saved) ?: saved
+        // A stopped app gets no messages until it's opened again, and a stopped VPN cuts the connection.
+        // Nobody is there to reopen them after a scheduled backup, so it leaves apps running.
+        val s = if (scheduled) saved.copy(stopAppBeforeBackup = false) else choice?.applyTo(saved) ?: saved
         val engine = try {
             repo.engine(interactive = false, s = s)
         } catch (e: Exception) {

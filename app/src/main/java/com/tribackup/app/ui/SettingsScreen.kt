@@ -79,7 +79,7 @@ fun SettingsScreen(vm: MainViewModel) {
         item { SwitchRow("Runtime permissions", "Re-granted on restore in ADB or root mode", s.backupPermissions) { v -> vm.update { it.copy(backupPermissions = v) } } }
         item { SwitchRow("Show system apps", null, s.includeSystemApps) { v -> vm.update { it.copy(includeSystemApps = v) } } }
         item { SwitchRow("Skip cache folders", "Leaves out cache and code_cache", s.excludeCache) { v -> vm.update { it.copy(excludeCache = v) } } }
-        item { SwitchRow("Stop app before backup", "Avoids saving data mid-write", s.stopAppBeforeBackup) { v -> vm.update { it.copy(stopAppBeforeBackup = v) } } }
+        item { SwitchRow("Stop app before backup", "Avoids saving data mid-write. Automatic backups never stop apps", s.stopAppBeforeBackup) { v -> vm.update { it.copy(stopAppBeforeBackup = v) } } }
 
         item { Section("Archive") }
         item { SwitchRow("Compression (zstd)", null, s.compression) { v -> vm.update { it.copy(compression = v) } } }

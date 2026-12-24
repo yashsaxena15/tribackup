@@ -34,6 +34,9 @@ data class BackupMeta(
     val compression: String = "none",
     val encrypted: Boolean = false,
     val sizeBytes: Long = 0,
+    /** Only for phone data: its files, and what is in them, such as "120 calls". */
+    val files: List<String> = emptyList(),
+    val note: String? = null,
 )
 
 /** Whether [tag]'s phone may have made this. A backup without a tag could be from any phone. */
@@ -56,7 +59,8 @@ data class AppEntry(
 object Layout {
     const val ROOT = "TriBackup"
     const val APPS = "$ROOT/apps"
-    fun appDir(pkg: String) = "$APPS/$pkg"
+    /** Phone data lies next to the apps, so that no version takes it for one. */
+    fun appDir(pkg: String) = if (pkg.startsWith("@")) "$ROOT/phone/${pkg.drop(1)}" else "$APPS/$pkg"
     fun backupDir(pkg: String, id: String) = "${appDir(pkg)}/$id"
 }
 

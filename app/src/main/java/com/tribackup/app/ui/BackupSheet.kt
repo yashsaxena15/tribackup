@@ -81,7 +81,7 @@ internal fun BackupSheetContent(
 
     // Starts with the usual place. One that isn't set up yet is picked as soon as it is.
     var wanted by remember(req.packages) { mutableStateOf(s.storageType) }
-    val place = if (s.isConfigured(wanted)) wanted else if (s.storageConfigured) s.storageType else s.configuredPlaces.firstOrNull() ?: s.storageType
+    val place = readyPlace(s, wanted)
 
     val versions = remember(apps) { apps.associate { it.packageName to it.versionCode } }
     val backedUp = req.packages.count { pkg -> statuses[pkg]?.places?.get(place)?.let { it.versionCode == versions[pkg] } ?: false }
@@ -129,17 +129,7 @@ internal fun BackupSheetContent(
             modifier = Modifier.semantics { heading() },
         )
         SectionLabel("Where to save it")
-        listOf(StorageType.TELESTORE, StorageType.LOCAL, StorageType.WEBDAV).forEach { p ->
-            val ready = s.isConfigured(p)
-            RadioRow(
-                placeTitle(p),
-                if (!ready) "Not set up yet. Tap to set it up" else if (p == StorageType.LOCAL) folderName(s)?.let { "Folder: $it" } else null,
-                selected = p == place, horizontal = 0,
-            ) {
-                wanted = p
-                if (!ready) setUp.open(p)
-            }
-        }
+        PlacePicker(s, place, setUp) { wanted = it }
         SectionLabel("What to save")
         SwitchRow("App", "So it can be installed again" + size(sizes?.apk), apk, horizontal = 0) { apk = it }
         SwitchRow("App data", if (dataOk) "Logins, settings and history" + size(sizes?.data) else "Needs root", data && dataOk, dataOk, 0) { data = it }
@@ -186,5 +176,24 @@ internal fun BackupSheetContent(
             Modifier.padding(vertical = 12.dp),
         )
         MainButton("Start backup", enabled = choice.hasContent && !measuring) { onStart(choice) }
+    }
+}
+
+/** [wanted] if it is set up, otherwise the usual place or any other that is. */
+internal fun readyPlace(s: AppSettings, wanted: StorageType) =
+    if (s.isConfigured(wanted)) wanted else if (s.storageConfigured) s.storageType else s.configuredPlaces.firstOrNull() ?: s.storageType
+
+@Composable
+internal fun PlacePicker(s: AppSettings, place: StorageType, setUp: PlaceActions, horizontal: Int = 0, onPick: (StorageType) -> Unit) {
+    listOf(StorageType.TELESTORE, StorageType.LOCAL, StorageType.WEBDAV).forEach { p ->
+        val ready = s.isConfigured(p)
+        RadioRow(
+            placeTitle(p),
+            if (!ready) "Not set up yet. Tap to set it up" else if (p == StorageType.LOCAL) folderName(s)?.let { "Folder: $it" } else null,
+            selected = ready && p == place, horizontal = horizontal,
+        ) {
+            onPick(p)
+            if (!ready) setUp.open(p)
+        }
     }
 }

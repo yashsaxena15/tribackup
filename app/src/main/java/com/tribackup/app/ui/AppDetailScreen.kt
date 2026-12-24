@@ -176,7 +176,7 @@ private fun OnPhone(app: AppEntry, sizes: PartSizes?, mode: PrivilegeMode) {
 }
 
 @Composable
-private fun IconNote(icon: ImageVector, text: String) {
+internal fun IconNote(icon: ImageVector, text: String) {
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         Icon(icon, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary)
         Note(text, color = MaterialTheme.colorScheme.primary)

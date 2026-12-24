@@ -3,7 +3,6 @@ package com.tribackup.app.backup
 import android.app.Application
 import com.tribackup.app.settings.AppSettings
 import com.tribackup.app.settings.StorageType
-import com.tribackup.app.storage.BackupStorage
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Test
@@ -11,30 +10,11 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
-import java.io.ByteArrayOutputStream
-import java.io.InputStream
-import java.io.OutputStream
 
 /** Phones that share a place must not touch each other's backups. */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], application = Application::class)
 class PhoneTagTest {
-    private class MemoryStorage : BackupStorage {
-        override val displayName = "Memory"
-        val files = sortedMapOf<String, ByteArray>()
-        override suspend fun listDirs(path: String) =
-            files.keys.filter { it.startsWith("$path/") }.map { it.removePrefix("$path/") }.filter { '/' in it }.map { it.substringBefore('/') }.distinct()
-        override suspend fun exists(path: String) = path in files
-        override suspend fun writeFile(path: String, block: suspend (OutputStream) -> Unit) {
-            files[path] = ByteArrayOutputStream().also { block(it) }.toByteArray()
-        }
-        override suspend fun <T> readFile(path: String, block: suspend (InputStream) -> T): T = block(files.getValue(path).inputStream())
-        override suspend fun deleteRecursive(path: String) {
-            files.keys.removeAll { it == path || it.startsWith("$path/") }
-        }
-        override suspend fun test() {}
-    }
-
     private val pkg = "org.example.app"
     private val storage = MemoryStorage()
     private val settings = AppSettings(phoneTag = "Poco", keepBackups = 2)

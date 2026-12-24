@@ -28,6 +28,7 @@ import com.tribackup.app.backup.Operations.AppResult
 import com.tribackup.app.backup.Operations.Outcome
 import com.tribackup.app.backup.PartSizes
 import com.tribackup.app.backup.PartType
+import com.tribackup.app.backup.PhoneData
 import com.tribackup.app.settings.AppSettings
 import com.tribackup.app.settings.ModePreference
 import com.tribackup.app.settings.StorageType
@@ -102,7 +103,7 @@ class ScreenshotTest {
 
     @Composable
     private fun Home(s: AppSettings, shell: ShellManager.State, known: Map<String, BackupStatus>, p: Operations.Progress = Operations.Progress()) =
-        HomeContent(shell, s, apps, known, false, p, {}, {}, {}, {})
+        HomeContent(shell, s, apps, known, false, p, {}, {}, {}, {}, {})
 
     @Composable
     private fun Apps(selected: Set<String>) =
@@ -162,6 +163,30 @@ class ScreenshotTest {
     @Test fun schedulePage() = shot("21-schedule") { SchedulePage(telegram.copy(scheduleEnabled = true), {}, {}) }
     @Test fun passwordPage() = shot("22-password") { PasswordPage(telegram, {}, {}, {}) }
     @Test fun accessPage() = shot("23-access") { AccessPage(basic, ModePreference.AUTO, {}, {}, {}) }
+    private fun phoneBackup(kind: PhoneData, note: String, tag: String = "Poco X8 Pro") = BackupRef(
+        note + tag, BackupMeta(packageName = kind.id, label = kind.title, versionCode = 0, timestamp = now - day, mode = "ADB", tag = tag, encrypted = true, sizeBytes = 420_000, note = note), StorageType.TELESTORE,
+    )
+
+    @Composable
+    private fun Phone(p: MainViewModel.PhonePage, s: AppSettings = telegram) = PhoneDataContent(p.copy(loading = false), s, place, {}, {}, {}, {}, {}, {})
+
+    @Test fun calls() = shot("27-calls") {
+        Phone(MainViewModel.PhonePage(PhoneData.CALLS, found = "5205 calls", backups = listOf(phoneBackup(PhoneData.CALLS, "5190 calls"), phoneBackup(PhoneData.CALLS, "312 calls", "Redmi Note 9"))))
+    }
+    @Test fun callsPermission() = shot("28-calls-permission", dark = false) { Phone(MainViewModel.PhonePage(PhoneData.CALLS, need = MainViewModel.Need.PERMISSION)) }
+    @Test fun wifiNoRoot() = shot("29-wifi-no-root") {
+        Phone(MainViewModel.PhonePage(PhoneData.WIFI, need = MainViewModel.Need.ROOT, backups = listOf(phoneBackup(PhoneData.WIFI, "14 networks", "Redmi Note 9"))))
+    }
+    @Test fun wifiPassword() = shot("30-wifi-password", dark = false) {
+        Phone(MainViewModel.PhonePage(PhoneData.WIFI, need = MainViewModel.Need.PASSWORD, found = "14 networks", remark = "1 can't be saved, such as networks with a company or school sign-in"))
+    }
+    @Test fun wallpaper() = shot("31-wallpaper") {
+        fun picture(color: Int) = java.io.ByteArrayOutputStream().also {
+            android.graphics.Bitmap.createBitmap(400, 800, android.graphics.Bitmap.Config.ARGB_8888).apply { eraseColor(color) }
+                .compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it)
+        }.toByteArray()
+        Phone(MainViewModel.PhonePage(PhoneData.WALLPAPER, found = "Home and lock screen", busy = "Saving to Telegram…", pictures = mapOf("home.img" to picture(0xFF3A6EA5.toInt()), "lock.img" to picture(0xFF8A5A44.toInt()))))
+    }
     @Test fun tagPage() = shot("25-tag") { TagPageContent(telegram.phoneTag, phones, {}, {}, {}) }
     @Test fun tagDialog() = shot("26-tag-other", tap = "Redmi Note 9", dialog = true) { TagPageContent(telegram.phoneTag, phones, {}, {}, {}) }
     @Test fun advancedPage() = shot("24-advanced", dark = false) { AdvancedPage(telegram, {}, {}) }

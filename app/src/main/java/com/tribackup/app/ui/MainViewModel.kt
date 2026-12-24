@@ -3,6 +3,7 @@ package com.tribackup.app.ui
 import android.app.Application
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import android.provider.Settings
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -13,6 +14,13 @@ import com.tribackup.app.backup.BackupChoice
 import com.tribackup.app.backup.BackupMeta
 import com.tribackup.app.backup.BackupRef
 import com.tribackup.app.backup.BackupStatus
+import com.tribackup.app.backup.CallLogs
+import com.tribackup.app.backup.PhoneData
+import com.tribackup.app.backup.Wallpapers
+import com.tribackup.app.backup.WifiNetworks
+import com.tribackup.app.backup.BackupJson
+import com.tribackup.app.shell.PrivilegeMode
+import kotlinx.serialization.builtins.ListSerializer
 import com.tribackup.app.backup.Newest
 import com.tribackup.app.backup.BackupWorker
 import com.tribackup.app.backup.InstallBlockedException
@@ -222,7 +230,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun startBackup(choice: BackupChoice): Boolean {
         val pkgs = _request.value?.packages ?: return false
         _request.value = null
-        if (progress.value.running) {
+        if (progress.value.running || phoneJob?.isActive == true) {
             toast("A backup is already running")
             return false
         }
@@ -287,7 +295,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Returns whether the restore was started. */
     fun restore(ref: BackupRef, opts: RestoreOptions): Boolean {
-        if (progress.value.running) {
+        if (progress.value.running || phoneJob?.isActive == true) {
             toast("Another operation is running")
             return false
         }
@@ -334,6 +342,201 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun dismissSummary() = Operations.set(Operations.Progress())
 
+    // ---- Call logs, Wi-Fi networks and wallpaper ----
+
+    /** What is missing before phone data can be backed up. */
+    enum class Need { NOTHING, PERMISSION, ROOT, PASSWORD }
+
+    data class PhonePage(
+        val kind: PhoneData,
+        val loading: Boolean = true,
+        val need: Need = Need.NOTHING,
+        /** What is on the phone now; null if it can't be read or there is nothing. */
+        val found: String? = null,
+        val remark: String? = null,
+        val pictures: Map<String, ByteArray> = emptyMap(),
+        val backups: List<BackupRef> = emptyList(),
+        val error: String? = null,
+        /** What is being done now. */
+        val busy: String? = null,
+        /** Networks Android itself has to ask about, because there is no shell to add them. */
+        val toConfirm: List<WifiNetworks.Network> = emptyList(),
+    )
+
+    private val _phonePage = MutableStateFlow<PhonePage?>(null)
+    val phonePage = _phonePage.asStateFlow()
+    private var phoneJob: Job? = null
+    private var pageJob: Job? = null
+
+    private fun setPage(kind: PhoneData, change: (PhonePage) -> PhonePage) =
+        _phonePage.update { if (it?.kind == kind) change(it) else it }
+
+    fun openPhoneData(kind: PhoneData) {
+        _phonePage.value = PhonePage(kind)
+        loadPhoneData()
+    }
+
+    fun closePhoneData() {
+        _phonePage.value = null
+    }
+
+    /** Looks again at what is on the phone and which backups there are. */
+    fun loadPhoneData() {
+        val kind = _phonePage.value?.kind ?: return
+        pageJob?.cancel()
+        pageJob = viewModelScope.launch {
+            setPage(kind) { it.copy(loading = true, error = null) }
+            launch {
+                val now = withContext(Dispatchers.IO) { lookAtPhone(PhonePage(kind)) }
+                setPage(kind) { it.copy(need = now.need, found = now.found, remark = now.remark, pictures = now.pictures) }
+            }
+            val found = repo.catalogs().map { (place, catalog) ->
+                async { place to runCatching { catalog.list(kind.id) } }
+            }.awaitAll()
+            setPage(kind) {
+                it.copy(
+                    loading = false,
+                    backups = found.flatMap { (_, r) -> r.getOrDefault(emptyList()) }.sortedByDescending { ref -> ref.meta.timestamp },
+                    error = found.mapNotNull { (place, r) ->
+                        r.exceptionOrNull()?.let { e -> "Can't read your backups on ${placeInSentence(place)}: ${e.message}" }
+                    }.joinToString("\n").ifEmpty { null },
+                )
+            }
+        }
+    }
+
+    /** Blocks; fills in what [page] says about the phone. */
+    private fun lookAtPhone(page: PhonePage): PhonePage = try {
+        val shell = ShellManager.current()
+        when (page.kind) {
+            PhoneData.CALLS ->
+                if (!PhoneAccess.granted(ctx, page.kind)) page.copy(need = Need.PERMISSION)
+                else page.copy(found = countCalls(CallLogs.read(ctx).size))
+            PhoneData.WIFI -> when {
+                shell?.mode != PrivilegeMode.ROOT -> page.copy(need = Need.ROOT)
+                else -> WifiNetworks.read(shell).let { found ->
+                    page.copy(
+                        // They hold passwords, so they never leave the phone unlocked.
+                        need = if (settings.value.encryption && settings.value.hasPassword) Need.NOTHING else Need.PASSWORD,
+                        found = if (found.networks.isEmpty()) null else countNetworks(found.networks.size),
+                        remark = if (found.skipped == 0) null else "${found.skipped} can't be saved, such as networks with a company or school sign-in",
+                    )
+                }
+            }
+            PhoneData.WALLPAPER ->
+                if (!PhoneAccess.granted(ctx, page.kind)) page.copy(need = Need.PERMISSION)
+                else Wallpapers.read(ctx).let { found ->
+                    page.copy(
+                        found = if (found.pictures.isEmpty()) null else found.note,
+                        remark = when {
+                            found.live -> "Live wallpapers can't be saved, only pictures"
+                            found.pictures.isEmpty() -> "This phone uses its built-in wallpaper, so there is no picture to save"
+                            else -> null
+                        },
+                        pictures = found.pictures,
+                    )
+                }
+        }
+    } catch (e: Exception) {
+        page.copy(remark = "Can't read it: ${e.message}")
+    }
+
+    private fun countCalls(n: Int) = if (n == 1) "1 call" else "$n calls"
+    private fun countNetworks(n: Int) = if (n == 1) "1 network" else "$n networks"
+
+    /** Tries to get the permission through root or Shizuku. Returns whether TriBackup has it now. */
+    suspend fun allowWithShell(kind: PhoneData): Boolean = withContext(Dispatchers.IO) {
+        runCatching { ShellManager.current()?.let { PhoneAccess.grant(ctx, it, kind) } }
+        PhoneAccess.granted(ctx, kind)
+    }
+
+    private fun phoneWork(kind: PhoneData, busy: String, failed: String, work: suspend () -> String?) {
+        if (progress.value.running || phoneJob?.isActive == true) return toast("Another operation is running")
+        phoneJob = viewModelScope.launch {
+            setPage(kind) { it.copy(busy = busy) }
+            try {
+                withContext(Dispatchers.IO) { work() }?.let(::toast)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                toast("$failed: ${e.message}")
+            } finally {
+                setPage(kind) { it.copy(busy = null) }
+            }
+            loadPhoneData()
+        }
+    }
+
+    fun backUpPhoneData(kind: PhoneData, place: StorageType) = phoneWork(kind, "Saving to ${placeInSentence(place)}…", "Backup failed") {
+        val s = repo.settings.current().copy(storageType = place)
+        val engine = repo.engine(interactive = false, s = s)
+        val note: String
+        val files: Map<String, ByteArray>
+        when (kind) {
+            PhoneData.CALLS -> {
+                val calls = CallLogs.read(ctx)
+                if (calls.isEmpty()) throw IllegalStateException("the call log is empty")
+                note = countCalls(calls.size)
+                files = mapOf(CallLogs.FILE to BackupJson.encodeToString(ListSerializer(CallLogs.Call.serializer()), calls).toByteArray())
+            }
+            PhoneData.WIFI -> {
+                if (!s.encryption) throw IllegalStateException("set a password first")
+                val shell = ShellManager.current() ?: throw IllegalStateException("root is needed")
+                val networks = WifiNetworks.read(shell).networks
+                if (networks.isEmpty()) throw IllegalStateException("there are no networks to save")
+                note = countNetworks(networks.size)
+                files = mapOf(WifiNetworks.FILE to BackupJson.encodeToString(ListSerializer(WifiNetworks.Network.serializer()), networks).toByteArray())
+            }
+            PhoneData.WALLPAPER -> {
+                val found = Wallpapers.read(ctx)
+                if (found.pictures.isEmpty()) throw IllegalStateException("there is no picture to save")
+                note = found.note
+                files = found.pictures
+            }
+        }
+        engine.savePhoneData(kind, files, note)
+        "${kind.title}: saved to ${placeInSentence(place)}"
+    }
+
+    fun restorePhoneData(kind: PhoneData, ref: BackupRef) = phoneWork(kind, "Restoring…", "Restore failed") {
+        val engine = repo.engine(interactive = false, s = repo.settings.current().copy(storageType = ref.place))
+        when (kind) {
+            PhoneData.CALLS -> {
+                val calls = BackupJson.decodeFromString(ListSerializer(CallLogs.Call.serializer()), engine.readPhoneData(ref, CallLogs.FILE).decodeToString())
+                val added = CallLogs.restore(ctx, calls)
+                if (added == 0) "All these calls are already on this phone" else "Added ${countCalls(added)}"
+            }
+            PhoneData.WIFI -> {
+                val networks = BackupJson.decodeFromString(ListSerializer(WifiNetworks.Network.serializer()), engine.readPhoneData(ref, WifiNetworks.FILE).decodeToString())
+                val shell = ShellManager.current()
+                if (shell != null && WifiNetworks.canUseCommands) {
+                    val r = WifiNetworks.restore(shell, networks)
+                    listOfNotNull(
+                        "Added ${countNetworks(r.added)}",
+                        if (r.already > 0) "${r.already} already on this phone" else null,
+                        if (r.failed.isNotEmpty()) "couldn't add ${r.failed.joinToString()}" else null,
+                    ).joinToString(", ")
+                } else {
+                    if (Build.VERSION.SDK_INT < 30) throw IllegalStateException("adding networks needs Android 11 or newer")
+                    setPage(kind) { it.copy(toConfirm = networks) }
+                    null
+                }
+            }
+            PhoneData.WALLPAPER -> {
+                for (name in ref.meta.files) Wallpapers.restore(ctx, name, engine.readPhoneData(ref, name).inputStream())
+                "Wallpaper restored"
+            }
+        }
+    }
+
+    /** Android asked about the first [count] networks. */
+    fun networksAsked(count: Int) = setPage(PhoneData.WIFI) { it.copy(toConfirm = it.toConfirm.drop(count)) }
+
+    fun deletePhoneData(kind: PhoneData, ref: BackupRef) = phoneWork(kind, "Deleting…", "Delete failed") {
+        repo.catalogs()[ref.place]?.delete(ref)
+        null
+    }
+
     // ---- Phones that share the places ----
 
     /** The backups with one tag; a null tag stands for the older backups that have none. */
@@ -354,7 +557,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         _phones.update { it.copy(busy = true, error = null) }
         val found = coroutineScope {
             repo.catalogs().map { (place, catalog) ->
-                async { place to runCatching { catalog.packages().flatMap { catalog.list(it) } } }
+                async { place to runCatching { (catalog.packages() + PhoneData.entries.map { it.id }).flatMap { catalog.list(it) } } }
             }.awaitAll()
         }
         _phones.value = Phones(
@@ -370,7 +573,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Deletes exactly the backups that were listed for [phone]. */
     fun deletePhone(phone: Phone) {
-        if (progress.value.running) return toast("Wait until the backup or restore is done")
+        if (progress.value.running || phoneJob?.isActive == true) return toast("Wait until the backup or restore is done")
         if (phonesJob?.isActive == true) return
         phonesJob = viewModelScope.launch {
             _phones.update { it.copy(busy = true) }

@@ -38,6 +38,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.tribackup.app.backup.AppEntry
 import com.tribackup.app.backup.BackupStatus
 import com.tribackup.app.backup.Operations
+import com.tribackup.app.backup.PhoneData
 import com.tribackup.app.settings.AppSettings
 import com.tribackup.app.settings.StorageType
 import com.tribackup.app.shell.PrivilegeMode
@@ -76,6 +77,7 @@ internal fun HomeScreen(
     onOpen: (SettingsPage) -> Unit,
     onChooseApps: () -> Unit,
     onOpenProgress: () -> Unit,
+    onPhoneData: (PhoneData) -> Unit,
 ) {
     val shell by vm.shellState.collectAsStateWithLifecycle()
     val s by vm.settings.collectAsStateWithLifecycle()
@@ -83,7 +85,7 @@ internal fun HomeScreen(
     val statuses by vm.statuses.collectAsStateWithLifecycle()
     val checking by vm.loadingStatuses.collectAsStateWithLifecycle()
     val progress by vm.progress.collectAsStateWithLifecycle()
-    HomeContent(shell, s, apps, statuses, checking, progress, vm::requestBackup, onOpen, onChooseApps, onOpenProgress)
+    HomeContent(shell, s, apps, statuses, checking, progress, vm::requestBackup, onOpen, onChooseApps, onOpenProgress, onPhoneData)
 }
 
 @Composable
@@ -98,6 +100,7 @@ internal fun HomeContent(
     onOpen: (SettingsPage) -> Unit,
     onChooseApps: () -> Unit,
     onOpenProgress: () -> Unit,
+    onPhoneData: (PhoneData) -> Unit,
 ) {
     val byHealth = remember(apps, statuses) { apps.groupBy { health(it, statuses[it.packageName]) } }
     val updated = byHealth[BackupHealth.UPDATED].orEmpty()
@@ -148,6 +151,8 @@ internal fun HomeContent(
                 }
             }
         }
+
+        if (s.configuredPlaces.isNotEmpty()) PhoneDataTiles(onPhoneData)
 
         val warn = LocalStatusColors.current.updated
         GroupCard {

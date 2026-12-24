@@ -42,6 +42,7 @@ fun MainScreen(vm: MainViewModel) {
     val progress by vm.progress.collectAsStateWithLifecycle()
     val needsSetup by vm.needsSetup.collectAsStateWithLifecycle()
     val detail by vm.detail.collectAsStateWithLifecycle()
+    val phonePage by vm.phonePage.collectAsStateWithLifecycle()
     val kept = rememberSaveableStateHolder()
     val appList = rememberLazyListState()
 
@@ -55,11 +56,12 @@ fun MainScreen(vm: MainViewModel) {
     val setup = needsSetup != false
     val d = detail
     val open = page
+    val phone = phonePage
     Scaffold(
         snackbarHost = { SnackbarHost(snackbar) },
         containerColor = MaterialTheme.colorScheme.background,
         bottomBar = {
-            if (!setup && !showProgress && open == null && d == null) Column {
+            if (!setup && !showProgress && open == null && d == null && phone == null) Column {
                 if (tab != 0) RunningStrip(progress) { showProgress = true }
                 NavBar(tab) { tab = it }
             }
@@ -86,8 +88,9 @@ fun MainScreen(vm: MainViewModel) {
                         onRetry = { vm.retryRestore(it) },
                     )
                 }
+                phone != null -> PhoneDataScreen(phone, vm, onPassword = { page = SettingsPage.PASSWORD })
                 d != null -> AppDetailScreen(d, vm) { ref, opts -> if (vm.restore(ref, opts)) showProgress = true }
-                tab == 0 -> HomeScreen(vm, onOpen = { page = it }, onChooseApps = { tab = 1 }, onOpenProgress = { showProgress = true })
+                tab == 0 -> HomeScreen(vm, onOpen = { page = it }, onChooseApps = { tab = 1 }, onOpenProgress = { showProgress = true }, onPhoneData = vm::openPhoneData)
                 // Keeps the search, filter and place in the list while an app is open.
                 tab == 1 -> kept.SaveableStateProvider("apps") { AppsScreen(vm, appList) }
                 else -> {

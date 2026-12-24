@@ -16,6 +16,18 @@ Swift Backup has the same limit.
 
 **Storage:** any local folder you pick (internal, SD card, USB), a WebDAV server, or **TeleStore (Telegram)**.
 
+### Call logs, Wi-Fi networks and wallpaper
+
+They have their own pages, opened from Home, and lie in `TriBackup/phone/` next to `TriBackup/apps/`.
+
+| | Back up | Restore |
+|---|---|---|
+| Call logs | Any mode, with the call log permission | The same; only missing calls are added |
+| Wi-Fi networks | Root only, and only locked with a password | Root or Shizuku from Android 12; otherwise Android asks, from Android 11 |
+| Wallpaper | Any mode; needs "All files access" from Android 13 | Any mode |
+
+Not saved: live wallpapers, voicemails, and Wi-Fi networks with WEP or a company sign-in. Automatic backups don't include any of this yet.
+
 ### Phone tags
 
 Every backup carries the tag of the phone it was made on (Settings › Phone tag; the phone's own name to begin with), so several phones can share one place. A phone only clears out or replaces backups with its own tag. Versions before 0.4.0 beta 3 don't know tags and clear out any phone's backups, so update every phone that shares a place.

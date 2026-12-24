@@ -169,6 +169,37 @@ class BackupEngine(
         return meta
     }
 
+    /** Saves call logs, Wi-Fi networks or wallpapers. [files] are their contents by name. */
+    suspend fun savePhoneData(kind: PhoneData, files: Map<String, ByteArray>, note: String) = withContext(Dispatchers.IO) {
+        val dir = Layout.backupDir(kind.id, SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date()))
+        try {
+            var total = 0L
+            for ((name, bytes) in files) storage.writeFile("$dir/$name") { raw ->
+                val counter = CountingOutputStream(raw)
+                (crypto?.encrypt(counter) ?: counter).use { it.write(bytes) }
+                total += counter.count
+            }
+            val meta = BackupMeta(
+                packageName = kind.id, label = kind.title, versionCode = 0, timestamp = System.currentTimeMillis(),
+                mode = mode.name, tag = settings.phoneTag, encrypted = crypto != null, sizeBytes = total,
+                files = files.keys.toList(), note = note,
+            )
+            storage.writeFile("$dir/meta.json") { it.write(BackupJson.encodeToString(BackupMeta.serializer(), meta).toByteArray()) }
+        } catch (e: Throwable) {
+            withContext(NonCancellable) { runCatching { storage.deleteRecursive(dir) } }
+            throw e
+        }
+        prune(kind.id)
+    }
+
+    suspend fun readPhoneData(ref: BackupRef, name: String): ByteArray = withContext(Dispatchers.IO) {
+        storage.readFile("${Layout.backupDir(ref.meta.packageName, ref.id)}/$name") { raw ->
+            val input = if (!ref.meta.encrypted) raw
+            else BackupCrypto.decrypt(raw, password ?: throw IOException("Backup is locked; set its password in Settings"))
+            input.readBytes()
+        }
+    }
+
     /** Deletes this phone's older backups of the same version, but only those with nothing [new] lacks. */
     private suspend fun deleteReplacedBy(newId: String, new: BackupMeta) {
         val newParts = new.parts.map { it.type }.toSet()

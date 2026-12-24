@@ -13,7 +13,7 @@ android {
         applicationId = "com.tribackup.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 16
+        versionCode = 17
         versionName = "0.4.0"
         // TDLib (Telegram's library, for backups straight to Telegram) is built for 64-bit ARM only
         ndk { abiFilters += "arm64-v8a" }

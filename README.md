@@ -16,17 +16,20 @@ Swift Backup has the same limit.
 
 **Storage:** any local folder you pick (internal, SD card, USB), a WebDAV server, or **TeleStore (Telegram)**.
 
-### Call logs, Wi-Fi networks and wallpaper
+### Messages, call logs, Wi-Fi networks and wallpaper
 
 They have their own pages, opened from Home, and lie in `TriBackup/phone/` next to `TriBackup/apps/`.
 
 | | Back up | Restore |
 |---|---|---|
+| Messages (SMS) | Any mode, with the SMS permission | Root or Shizuku; only missing messages are added |
 | Call logs | Any mode, with the call log permission | The same; only missing calls are added |
 | Wi-Fi networks | Root only, and only locked with a password | Root or Shizuku from Android 12; otherwise Android asks, from Android 11 |
 | Wallpaper | Any mode; needs "All files access" from Android 13 | Any mode |
 
-Not saved: live wallpapers, voicemails, and Wi-Fi networks with WEP or a company sign-in. Automatic backups don't include any of this yet.
+TriBackup never becomes the SMS app: the shell lets it write messages (`WRITE_SMS`) only while it restores them.
+
+Not saved: MMS, RCS chats, drafts, live wallpapers, voicemails, and Wi-Fi networks with WEP or a company sign-in. Automatic backups don't include any of this yet.
 
 ### Phone tags
 

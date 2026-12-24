@@ -9,12 +9,13 @@ import com.tribackup.app.backup.PhoneData
 import com.tribackup.app.shell.PrivilegedShell
 import com.tribackup.app.shell.q
 
-/** The Android permissions that call logs and wallpapers need. */
+/** The Android permissions that messages, call logs and wallpapers need. */
 internal object PhoneAccess {
     /** Whether [kind] needs "All files access", which has a settings page instead of a question. */
     fun needsAllFiles(kind: PhoneData) = kind == PhoneData.WALLPAPER && Build.VERSION.SDK_INT >= 33
 
     fun permissions(kind: PhoneData): List<String> = when {
+        kind == PhoneData.MESSAGES -> listOf(Manifest.permission.READ_SMS)
         kind == PhoneData.CALLS -> listOf(Manifest.permission.READ_CALL_LOG, Manifest.permission.WRITE_CALL_LOG)
         kind == PhoneData.WALLPAPER && !needsAllFiles(kind) -> listOf(Manifest.permission.READ_EXTERNAL_STORAGE)
         else -> emptyList()

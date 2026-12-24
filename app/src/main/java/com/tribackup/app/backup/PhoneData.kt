@@ -6,6 +6,8 @@ import android.content.Context
 import android.os.Build
 import android.os.ParcelFileDescriptor
 import android.provider.CallLog.Calls
+import android.provider.Telephony.Mms
+import android.provider.Telephony.Sms
 import android.util.Xml
 import com.tribackup.app.shell.PrivilegeMode
 import com.tribackup.app.shell.PrivilegedShell
@@ -17,9 +19,121 @@ import java.io.InputStream
 
 /** Things that belong to the phone instead of an app. [id] takes the place of a package name. */
 enum class PhoneData(val id: String, val title: String) {
+    MESSAGES("@messages", "Messages"),
     CALLS("@calls", "Call logs"),
     WIFI("@wifi", "Wi-Fi networks"),
     WALLPAPER("@wallpaper", "Wallpaper"),
+}
+
+object Messages {
+    const val FILE = "messages.json"
+
+    @Serializable
+    data class Message(
+        val address: String,
+        val date: Long,
+        val dateSent: Long = 0,
+        val type: Int,
+        val body: String = "",
+        val read: Boolean = true,
+        val subject: String? = null,
+        val serviceCenter: String? = null,
+        val protocol: Int? = null,
+        val status: Int = Sms.STATUS_NONE,
+        val locked: Boolean = false,
+    ) {
+        /** Two entries with the same key are the same message. */
+        val key get() = "$address|$date|$type|$body"
+    }
+
+    /** Text messages without drafts. Messages that were still being sent count as not sent. */
+    fun read(ctx: Context): List<Message> {
+        val cursor = ctx.contentResolver.query(Sms.CONTENT_URI, null, null, null, "${Sms.DATE} DESC")
+            ?: throw IOException("Android didn't open the messages")
+        return cursor.use { c ->
+            val columns = c.columnNames.withIndex().associate { (i, name) -> name to i }
+            fun text(column: String) = columns[column]?.let(c::getString)
+            fun number(column: String) = columns[column]?.takeUnless(c::isNull)?.let(c::getLong)
+            buildList {
+                while (c.moveToNext()) {
+                    val type = savedType(number(Sms.TYPE)?.toInt() ?: continue) ?: continue
+                    add(
+                        Message(
+                            address = text(Sms.ADDRESS)?.ifEmpty { null } ?: continue,
+                            date = number(Sms.DATE) ?: continue,
+                            dateSent = number(Sms.DATE_SENT) ?: 0,
+                            type = type,
+                            body = text(Sms.BODY).orEmpty(),
+                            read = number(Sms.READ) != 0L,
+                            subject = text(Sms.SUBJECT),
+                            serviceCenter = text(Sms.SERVICE_CENTER),
+                            protocol = number(Sms.PROTOCOL)?.toInt(),
+                            status = number(Sms.STATUS)?.toInt() ?: Sms.STATUS_NONE,
+                            locked = number(Sms.LOCKED) == 1L,
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    /** Null for what isn't saved. A restored message must never be sent again, so none is left as waiting. */
+    internal fun savedType(type: Int): Int? = when (type) {
+        Sms.MESSAGE_TYPE_INBOX, Sms.MESSAGE_TYPE_SENT, Sms.MESSAGE_TYPE_FAILED -> type
+        Sms.MESSAGE_TYPE_OUTBOX, Sms.MESSAGE_TYPE_QUEUED -> Sms.MESSAGE_TYPE_FAILED
+        else -> null
+    }
+
+    /** Picture and group messages, which aren't saved. */
+    fun countMms(ctx: Context): Int = runCatching {
+        ctx.contentResolver.query(Mms.CONTENT_URI, arrayOf(Mms._ID), "${Mms.MESSAGE_BOX} IN (1, 2)", null, null)?.use { it.count }
+    }.getOrNull() ?: 0
+
+    fun missing(saved: List<Message>, present: List<Message>): List<Message> {
+        val known = present.mapTo(HashSet()) { it.key }
+        return saved.filter { savedType(it.type) == it.type && known.add(it.key) }
+    }
+
+    /**
+     * Adds the messages the phone doesn't have, and returns how many it added. Android lets only the
+     * default SMS app write messages; the shell gives TriBackup the same right for as long as this takes.
+     */
+    fun restore(ctx: Context, sh: PrivilegedShell, saved: List<Message>, onStep: (done: Int, total: Int) -> Unit): Int {
+        val add = missing(saved, read(ctx))
+        if (add.isEmpty()) return 0
+        val pkg = q(ctx.packageName)
+        sh.exec("appops set $pkg WRITE_SMS allow").let { if (!it.ok) throw IOException("the phone doesn't let TriBackup add messages: $it") }
+        try {
+            var done = 0
+            // Oldest first, so that conversations end up in the right order.
+            add.sortedBy { it.date }.chunked(50).forEach { part ->
+                onStep(done, add.size)
+                ctx.contentResolver.bulkInsert(Sms.CONTENT_URI, part.map { it.values() }.toTypedArray())
+                done += part.size
+            }
+        } finally {
+            sh.exec("appops set $pkg WRITE_SMS default")
+        }
+        // Android drops refused messages without an error.
+        val left = missing(add, read(ctx)).size
+        if (left > 0) throw IOException("added ${add.size - left} messages, but the phone refused $left")
+        return add.size
+    }
+
+    private fun Message.values() = ContentValues().apply {
+        put(Sms.ADDRESS, address)
+        put(Sms.DATE, date)
+        put(Sms.DATE_SENT, dateSent)
+        put(Sms.TYPE, type)
+        put(Sms.BODY, body)
+        put(Sms.READ, if (read) 1 else 0)
+        put(Sms.SEEN, 1)
+        put(Sms.SUBJECT, subject)
+        put(Sms.SERVICE_CENTER, serviceCenter)
+        protocol?.let { put(Sms.PROTOCOL, it) }
+        put(Sms.STATUS, status)
+        put(Sms.LOCKED, if (locked) 1 else 0)
+    }
 }
 
 object CallLogs {

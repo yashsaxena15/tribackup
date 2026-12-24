@@ -63,6 +63,7 @@ import com.tribackup.app.settings.StorageType
 import kotlinx.coroutines.launch
 
 internal fun phoneDataIcon(kind: PhoneData) = when (kind) {
+    PhoneData.MESSAGES -> AppIcons.Message
     PhoneData.CALLS -> AppIcons.Call
     PhoneData.WIFI -> AppIcons.Wifi
     PhoneData.WALLPAPER -> AppIcons.Picture
@@ -134,6 +135,7 @@ internal fun PhoneDataScreen(p: MainViewModel.PhonePage, vm: MainViewModel, onPa
             text = {
                 Text(
                     when (p.kind) {
+                        PhoneData.MESSAGES -> "Messages from this backup are added to your SMS app. Messages you already have stay, and none are added twice or sent again."
                         PhoneData.CALLS -> "Calls from this backup are added to the call log. Calls you already have stay, and none are added twice."
                         PhoneData.WIFI -> "Networks from this backup are added with their passwords. Networks this phone already knows stay as they are."
                         PhoneData.WALLPAPER -> "This replaces the wallpaper you have now."
@@ -143,7 +145,7 @@ internal fun PhoneDataScreen(p: MainViewModel.PhonePage, vm: MainViewModel, onPa
             confirmButton = {
                 TextButton(onClick = {
                     restoring = null
-                    if (p.kind == PhoneData.CALLS && !PhoneAccess.granted(ctx, p.kind)) allow() else vm.restorePhoneData(p.kind, ref)
+                    if ((p.kind == PhoneData.CALLS || p.kind == PhoneData.MESSAGES) && !PhoneAccess.granted(ctx, p.kind)) allow() else vm.restorePhoneData(p.kind, ref)
                 }) { Text("Restore") }
             },
             dismissButton = { TextButton(onClick = { restoring = null }) { Text("Cancel") } },
@@ -212,11 +214,13 @@ internal fun PhoneDataContent(
             Note(
                 when (p.need) {
                     MainViewModel.Need.PERMISSION ->
-                        if (p.kind == PhoneData.CALLS) "Allow TriBackup to read and add calls."
+                        if (p.kind == PhoneData.MESSAGES) "Allow TriBackup to read your messages."
+                        else if (p.kind == PhoneData.CALLS) "Allow TriBackup to read and add calls."
                         else "Android only shows the wallpaper to apps that may read your files."
                     MainViewModel.Need.ROOT -> "Android shows saved Wi-Fi passwords only to root. You can still restore a backup made on a rooted phone here."
                     MainViewModel.Need.PASSWORD -> "Wi-Fi backups hold your passwords, so they are always locked. Set a password for your backups first."
                     MainViewModel.Need.NOTHING -> when (p.kind) {
+                        PhoneData.MESSAGES -> "Your text messages (SMS)."
                         PhoneData.CALLS -> "Who called, when and for how long."
                         PhoneData.WIFI -> "Names and passwords of the networks this phone knows."
                         PhoneData.WALLPAPER -> "The pictures on your home and lock screen."
@@ -233,8 +237,8 @@ internal fun PhoneDataContent(
         if (p.need == MainViewModel.Need.NOTHING && p.found != null) {
             SectionLabel("Where to save it")
             GroupCard { PlacePicker(s, place, setUp, 16) { wanted = it } }
-            if (p.kind == PhoneData.CALLS && !s.encryption) Note(
-                "These calls will be saved without a password. You can set one in Settings.",
+            if ((p.kind == PhoneData.CALLS || p.kind == PhoneData.MESSAGES) && !s.encryption) Note(
+                "${if (p.kind == PhoneData.CALLS) "These calls" else "These messages, also those from your bank,"} will be saved without a password. You can set one in Settings.",
                 Modifier.padding(horizontal = 4.dp), LocalStatusColors.current.updated,
             )
             MainButton("Back up now", enabled = idle && s.isConfigured(place)) { onBackup(place) }

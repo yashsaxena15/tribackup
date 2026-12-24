@@ -15,6 +15,7 @@ import com.tribackup.app.backup.BackupMeta
 import com.tribackup.app.backup.BackupRef
 import com.tribackup.app.backup.BackupStatus
 import com.tribackup.app.backup.CallLogs
+import com.tribackup.app.backup.Messages
 import com.tribackup.app.backup.PhoneData
 import com.tribackup.app.backup.Wallpapers
 import com.tribackup.app.backup.WifiNetworks
@@ -409,6 +410,22 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private fun lookAtPhone(page: PhonePage): PhonePage = try {
         val shell = ShellManager.current()
         when (page.kind) {
+            PhoneData.MESSAGES ->
+                if (!PhoneAccess.granted(ctx, page.kind)) page.copy(need = Need.PERMISSION)
+                else {
+                    val mms = Messages.countMms(ctx)
+                    page.copy(
+                        found = Messages.read(ctx).size.let { if (it == 0) null else countMessages(it) },
+                        remark = listOfNotNull(
+                            if (mms > 0) "$mms picture or group messages (MMS) can't be saved yet." else null,
+                            if (Build.MANUFACTURER.equals("Xiaomi", ignoreCase = true)) {
+                                "Xiaomi phones can hide bank and code messages from other apps. If some are missing, open this phone's " +
+                                    "app settings for TriBackup and allow notification messages (SMS)."
+                            } else null,
+                            if (shell == null) "Restoring messages needs Shizuku or root." else null,
+                        ).joinToString("\n").ifEmpty { null },
+                    )
+                }
             PhoneData.CALLS ->
                 if (!PhoneAccess.granted(ctx, page.kind)) page.copy(need = Need.PERMISSION)
                 else page.copy(found = countCalls(CallLogs.read(ctx).size))
@@ -441,6 +458,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         page.copy(remark = "Can't read it: ${e.message}")
     }
 
+    private fun countMessages(n: Int) = if (n == 1) "1 message" else "$n messages"
     private fun countCalls(n: Int) = if (n == 1) "1 call" else "$n calls"
     private fun countNetworks(n: Int) = if (n == 1) "1 network" else "$n networks"
 
@@ -473,6 +491,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val note: String
         val files: Map<String, ByteArray>
         when (kind) {
+            PhoneData.MESSAGES -> {
+                val messages = Messages.read(ctx)
+                if (messages.isEmpty()) throw IllegalStateException("there are no messages")
+                note = countMessages(messages.size)
+                files = mapOf(Messages.FILE to BackupJson.encodeToString(ListSerializer(Messages.Message.serializer()), messages).toByteArray())
+            }
             PhoneData.CALLS -> {
                 val calls = CallLogs.read(ctx)
                 if (calls.isEmpty()) throw IllegalStateException("the call log is empty")
@@ -501,6 +525,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun restorePhoneData(kind: PhoneData, ref: BackupRef) = phoneWork(kind, "Restoring…", "Restore failed") {
         val engine = repo.engine(interactive = false, s = repo.settings.current().copy(storageType = ref.place))
         when (kind) {
+            PhoneData.MESSAGES -> {
+                val shell = ShellManager.current() ?: throw IllegalStateException("adding messages needs Shizuku or root")
+                val messages = BackupJson.decodeFromString(ListSerializer(Messages.Message.serializer()), engine.readPhoneData(ref, Messages.FILE).decodeToString())
+                val added = Messages.restore(ctx, shell, messages) { done, total ->
+                    setPage(kind) { it.copy(busy = "Restoring… $done of $total. Keep TriBackup open until this is done.") }
+                }
+                if (added == 0) "All these messages are already on this phone" else "Added ${countMessages(added)}"
+            }
             PhoneData.CALLS -> {
                 val calls = BackupJson.decodeFromString(ListSerializer(CallLogs.Call.serializer()), engine.readPhoneData(ref, CallLogs.FILE).decodeToString())
                 val added = CallLogs.restore(ctx, calls)

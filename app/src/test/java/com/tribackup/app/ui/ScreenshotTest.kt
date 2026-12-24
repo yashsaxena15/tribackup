@@ -170,6 +170,12 @@ class ScreenshotTest {
     @Composable
     private fun Phone(p: MainViewModel.PhonePage, s: AppSettings = telegram) = PhoneDataContent(p.copy(loading = false), s, place, {}, {}, {}, {}, {}, {})
 
+    @Test fun messages() = shot("32-messages") {
+        Phone(
+            MainViewModel.PhonePage(PhoneData.MESSAGES, found = "8412 messages", remark = "3 picture or group messages (MMS) can't be saved yet.", backups = listOf(phoneBackup(PhoneData.MESSAGES, "8390 messages"))),
+            telegram.copy(encryption = false),
+        )
+    }
     @Test fun calls() = shot("27-calls") {
         Phone(MainViewModel.PhonePage(PhoneData.CALLS, found = "5205 calls", backups = listOf(phoneBackup(PhoneData.CALLS, "5190 calls"), phoneBackup(PhoneData.CALLS, "312 calls", "Redmi Note 9"))))
     }

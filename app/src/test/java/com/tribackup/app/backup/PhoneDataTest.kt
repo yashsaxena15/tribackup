@@ -84,6 +84,14 @@ class PhoneDataTest {
         assertEquals(listOf(b), CallLogs.missing(listOf(a, b, b, voicemail), listOf(a.copy(name = "Renamed"))))
     }
 
+    @Test fun `only missing messages are added, and none can be sent again`() {
+        val a = Messages.Message("+100", 1, type = 1, body = "Hello")
+        val sameTime = a.copy(body = "Second part")
+        val waiting = a.copy(type = 6)
+        assertEquals(listOf(sameTime), Messages.missing(listOf(a, sameTime, sameTime, waiting), listOf(a.copy(read = false))))
+        assertEquals(listOf(1, 2, null, 5, 5, 5), (1..6).map(Messages::savedType))
+    }
+
     @Test fun `saved locked, read back, kept to the newest and apart from apps`() = runBlocking {
         val storage = MemoryStorage()
         val password = "secret password".toCharArray()

@@ -50,6 +50,7 @@ internal object AppIcons {
     val Restore = icon("M5 12A7 7 0 1 0 7.2 6.9L5 9", "M5 4.5V9H9.5")
     val More = icon(circle(12f, 5.5f, 0.6f), circle(12f, 12f, 0.6f), circle(12f, 18.5f, 0.6f))
     val Sort = icon("M7 5V19M4 16L7 19L10 16M13 7H20M13 12H18M13 17H16")
+    val Message = icon("M6 5H18A2 2 0 0 1 20 7V14A2 2 0 0 1 18 16H9.5L5.5 20V16A1.8 1.8 0 0 1 4 14V7A2 2 0 0 1 6 5z", "M8 9H16M8 12H13")
     val Call = icon("M6.5 4H9.5L11 8.5L8.8 10A11 11 0 0 0 14 15.2L15.5 13L20 14.5V17.5A2.5 2.5 0 0 1 17.5 20A13.5 13.5 0 0 1 4 6.5A2.5 2.5 0 0 1 6.5 4z")
     val Wifi = icon("M3.5 9.5A12.5 12.5 0 0 1 20.5 9.5M6.5 13A8 8 0 0 1 17.5 13M9.5 16.3A3.8 3.8 0 0 1 14.5 16.3", circle(12f, 19f, 0.6f))
     val Picture = icon(box(4f, 5f, 16f, 14f), circle(9f, 10f, 1.5f), "M4.5 17L9.5 13L12.5 15.5L16 12L20 16")

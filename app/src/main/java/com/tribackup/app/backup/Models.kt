@@ -24,6 +24,8 @@ data class BackupMeta(
     val versionCode: Long,
     val timestamp: Long,
     val mode: String,
+    /** The name of the phone this was made on. Null in backups from before 0.4.0 beta 3. */
+    val tag: String? = null,
     val apks: List<String> = emptyList(),
     val parts: List<BackupPart> = emptyList(),
     val permissions: List<String> = emptyList(),
@@ -33,6 +35,9 @@ data class BackupMeta(
     val encrypted: Boolean = false,
     val sizeBytes: Long = 0,
 )
+
+/** Whether [tag]'s phone may have made this. A backup without a tag could be from any phone. */
+fun BackupMeta.mayBeFrom(tag: String) = this.tag == null || this.tag == tag
 
 data class BackupRef(val id: String, val meta: BackupMeta, val place: StorageType)
 

@@ -1,6 +1,8 @@
 package com.tribackup.app.settings
 
 import android.content.Context
+import android.os.Build
+import android.provider.Settings
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.MutablePreferences
 import androidx.datastore.preferences.core.Preferences
@@ -25,6 +27,9 @@ enum class StorageType { LOCAL, WEBDAV, TELESTORE }
 data class AppSettings(
     /** The first-time setup was finished or skipped. */
     val setupDone: Boolean = false,
+
+    /** Written into every backup, to tell phones that share a place apart. */
+    val phoneTag: String = "",
 
     // Mode
     val mode: ModePreference = ModePreference.AUTO,
@@ -85,13 +90,20 @@ data class AppSettings(
         copy(storageType = if (makeUsual || !storageConfigured) place else storageType)
 }
 
+const val MAX_TAG = 40
+
 private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(name = "settings")
 
 class SettingsRepository(context: Context) {
     private val store = context.applicationContext.dataStore
 
+    /** The name the owner gave the phone, or its model. The first saved setting keeps it as the tag. */
+    private val phoneName = (Settings.Global.getString(context.contentResolver, Settings.Global.DEVICE_NAME)
+        ?.trim()?.take(MAX_TAG)).takeUnless { it.isNullOrBlank() } ?: Build.MODEL.orEmpty().ifBlank { "Android" }
+
     private object K {
         val setupDone = booleanPreferencesKey("setup_done")
+        val phoneTag = stringPreferencesKey("phone_tag")
         val mode = stringPreferencesKey("mode")
         val backupApk = booleanPreferencesKey("backup_apk")
         val backupData = booleanPreferencesKey("backup_data")
@@ -136,6 +148,7 @@ class SettingsRepository(context: Context) {
         val d = AppSettings()
         return AppSettings(
             setupDone = this[K.setupDone] ?: d.setupDone,
+            phoneTag = this[K.phoneTag] ?: phoneName,
             mode = this[K.mode]?.let { runCatching { ModePreference.valueOf(it) }.getOrNull() } ?: d.mode,
             backupApk = this[K.backupApk] ?: d.backupApk,
             backupData = this[K.backupData] ?: d.backupData,
@@ -175,6 +188,7 @@ class SettingsRepository(context: Context) {
 
     private fun MutablePreferences.write(s: AppSettings) {
         this[K.setupDone] = s.setupDone
+        this[K.phoneTag] = s.phoneTag
         this[K.mode] = s.mode.name
         this[K.backupApk] = s.backupApk
         this[K.backupData] = s.backupData

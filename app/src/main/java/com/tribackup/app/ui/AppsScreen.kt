@@ -189,18 +189,20 @@ internal fun AppsContent(
 
         LazyColumn(Modifier.weight(1f).fillMaxWidth(), state = listState, contentPadding = PaddingValues(vertical = 8.dp)) {
             if (showArchived) items(filteredArchived, key = { it.packageName }) { m ->
-                val places = statuses[m.packageName]?.places?.keys.orEmpty()
-                AppRow(m.packageName, m.label, backedUpNote(places, m.timestamp), LocalStatusColors.current.safe, places, null, { onOpen(m.packageName) }, null)
+                val status = statuses[m.packageName]
+                val places = status?.allPlaces.orEmpty()
+                val note = if (status?.mine == null && m.tag != null) "Backed up from ${m.tag} ${timeAgo(m.timestamp)}" else backedUpNote(places, m.timestamp)
+                AppRow(m.packageName, m.label, note, LocalStatusColors.current.safe, places, null, { onOpen(m.packageName) }, null)
             } else items(filtered, key = { it.packageName }) { app ->
                 val status = statuses[app.packageName]
                 val c = LocalStatusColors.current
                 val (note, color) = when (health(app, status)) {
-                    BackupHealth.SAFE -> backedUpNote(status!!.places.filterValues { it.versionCode == app.versionCode }.keys, status.latest.timestamp) to c.safe
+                    BackupHealth.SAFE -> backedUpNote(status!!.places.filterValues { it.versionCode == app.versionCode }.keys, status.mine!!.timestamp) to c.safe
                     BackupHealth.UPDATED -> "New version since your backup" to c.updated
-                    BackupHealth.NONE -> (if (checking) "Checking…" else "Not backed up") to MaterialTheme.colorScheme.onSurfaceVariant
+                    BackupHealth.NONE -> (status?.latest?.tag?.let { "Only backed up from $it" } ?: if (checking) "Checking…" else "Not backed up") to MaterialTheme.colorScheme.onSurfaceVariant
                 }
                 AppRow(
-                    app.packageName, app.label, note, color, status?.places?.keys.orEmpty(),
+                    app.packageName, app.label, note, color, status?.allPlaces.orEmpty(),
                     checked = if (selecting) app.packageName in selected else null,
                     onClick = { if (selecting) onToggle(app.packageName) else onOpen(app.packageName) },
                     onLongClick = { onToggle(app.packageName) },

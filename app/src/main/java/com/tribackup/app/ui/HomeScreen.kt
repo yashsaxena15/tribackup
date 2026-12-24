@@ -46,8 +46,8 @@ import com.tribackup.app.shell.ShellManager
 internal enum class BackupHealth { SAFE, UPDATED, NONE }
 
 internal fun health(app: AppEntry, status: BackupStatus?): BackupHealth = when {
-    status == null -> BackupHealth.NONE
-    status.latest.versionCode != app.versionCode -> BackupHealth.UPDATED
+    status?.mine == null -> BackupHealth.NONE
+    status.mine.versionCode != app.versionCode -> BackupHealth.UPDATED
     else -> BackupHealth.SAFE
 }
 
@@ -152,7 +152,7 @@ internal fun HomeContent(
         val warn = LocalStatusColors.current.updated
         GroupCard {
             if (s.configuredPlaces.isNotEmpty()) {
-                val last = statuses.values.maxOfOrNull { it.latest.timestamp }
+                val last = statuses.values.mapNotNull { it.mine?.timestamp }.maxOrNull()
                 val note = when {
                     last != null -> "Last backup ${timeAgo(last)}"
                     checking -> "Checking your backups…"
@@ -199,7 +199,7 @@ internal fun accessNote(mode: PrivilegeMode) = when (mode) {
 }
 
 private fun pendingNote(none: Int, updated: Int): String = buildList {
-    if (none > 0) add(if (none == 1) "1 was never backed up." else "$none were never backed up.")
+    if (none > 0) add(if (none == 1) "1 isn't backed up yet." else "$none aren't backed up yet.")
     if (updated > 0) add(if (updated == 1) "1 has a new version since." else "$updated have a new version since.")
 }.joinToString(" ")
 

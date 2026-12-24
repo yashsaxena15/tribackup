@@ -13,6 +13,7 @@ import com.tribackup.app.backup.BackupChoice
 import com.tribackup.app.backup.BackupMeta
 import com.tribackup.app.backup.BackupRef
 import com.tribackup.app.backup.BackupStatus
+import com.tribackup.app.backup.Newest
 import com.tribackup.app.backup.BackupWorker
 import com.tribackup.app.backup.InstallBlockedException
 import com.tribackup.app.backup.Operations
@@ -20,6 +21,7 @@ import com.tribackup.app.backup.PartSizes
 import com.tribackup.app.backup.RestoreOptions
 import com.tribackup.app.backup.measureParts
 import com.tribackup.app.settings.AppSettings
+import com.tribackup.app.settings.MAX_TAG
 import com.tribackup.app.settings.SecretStore
 import com.tribackup.app.settings.StorageType
 import com.tribackup.app.shell.ShellManager
@@ -106,6 +108,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     init {
         viewModelScope.launch {
+            repo.settings.update { it } // keeps the tag when the phone gets another name later
             val s = repo.settings.current()
             _needsSetup.value = !s.setupDone && s.configuredPlaces.isEmpty()
             ShellManager.resolve(ctx, s.mode, interactive = false)
@@ -143,9 +146,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         statusJob = viewModelScope.launch {
             _loadingStatuses.value = true
             val catalogs = repo.catalogs()
-            fun put(pkg: String, place: StorageType, meta: BackupMeta?) = _statuses.update { old ->
-                val places = old[pkg]?.places.orEmpty().let { if (meta != null) it + (place to meta) else it - place }
-                if (places.isEmpty()) old - pkg else old + (pkg to BackupStatus(places))
+            val tag = repo.settings.current().phoneTag
+            fun put(pkg: String, place: StorageType, found: Newest?) = _statuses.update { old ->
+                fun Map<StorageType, BackupMeta>?.with(meta: BackupMeta?) = orEmpty().let { if (meta != null) it + (place to meta) else it - place }
+                val mine = old[pkg]?.places.with(found?.mine)
+                val others = old[pkg]?.others.with(found?.other)
+                if (mine.isEmpty() && others.isEmpty()) old - pkg else old + (pkg to BackupStatus(mine, others))
             }
             // Backups in a place that was taken out of TriBackup aren't shown any more.
             for (pkg in _statuses.value.keys) for (place in StorageType.entries - catalogs.keys) put(pkg, place, null)
@@ -155,7 +161,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     try {
                         val packages = catalog.packages()
                         for (pkg in _statuses.value.keys - packages.toSet()) put(pkg, place, null)
-                        for (pkg in packages) put(pkg, place, catalog.latest(pkg))
+                        for (pkg in packages) put(pkg, place, catalog.newest(pkg, tag))
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
@@ -328,6 +334,64 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun dismissSummary() = Operations.set(Operations.Progress())
 
+    // ---- Phones that share the places ----
+
+    /** The backups with one tag; a null tag stands for the older backups that have none. */
+    data class Phone(val tag: String?, val backups: List<BackupRef>)
+    data class Phones(val busy: Boolean = false, val list: List<Phone> = emptyList(), val error: String? = null)
+
+    private val _phones = MutableStateFlow(Phones())
+    val phones = _phones.asStateFlow()
+    private var phonesJob: Job? = null
+
+    /** Reads every backup in every place, so it can take a while. */
+    fun loadPhones() {
+        if (phonesJob?.isActive == true) return
+        phonesJob = viewModelScope.launch { readPhones() }
+    }
+
+    private suspend fun readPhones() {
+        _phones.update { it.copy(busy = true, error = null) }
+        val found = coroutineScope {
+            repo.catalogs().map { (place, catalog) ->
+                async { place to runCatching { catalog.packages().flatMap { catalog.list(it) } } }
+            }.awaitAll()
+        }
+        _phones.value = Phones(
+            list = found.flatMap { (_, r) -> r.getOrDefault(emptyList()) }.groupBy { it.meta.tag }
+                .map { (tag, refs) -> Phone(tag, refs) }.sortedBy { it.tag?.lowercase() ?: "\uFFFF" },
+            error = found.mapNotNull { (place, r) ->
+                r.exceptionOrNull()?.let { e -> "Can't read your backups on ${placeInSentence(place)}: ${e.message}" }
+            }.joinToString("\n").ifEmpty { null },
+        )
+    }
+
+    fun setPhoneTag(tag: String) = update { it.copy(phoneTag = tag.trim().take(MAX_TAG)) }
+
+    /** Deletes exactly the backups that were listed for [phone]. */
+    fun deletePhone(phone: Phone) {
+        if (progress.value.running) return toast("Wait until the backup or restore is done")
+        if (phonesJob?.isActive == true) return
+        phonesJob = viewModelScope.launch {
+            _phones.update { it.copy(busy = true) }
+            val catalogs = repo.catalogs()
+            var failed = 0
+            for (ref in phone.backups) {
+                try {
+                    (catalogs[ref.place] ?: throw IllegalStateException("not set up")).delete(ref)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    failed++
+                }
+            }
+            val done = phone.backups.size - failed
+            toast("Deleted $done ${if (done == 1) "backup" else "backups"}" + if (failed > 0) ". $failed couldn't be deleted" else "")
+            readPhones()
+            refreshStatuses()
+        }
+    }
+
     // ---- Settings ----
 
     fun update(transform: (AppSettings) -> AppSettings) {
@@ -340,7 +404,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             val moved = after.localTreeUri != before.localTreeUri ||
                 after.webdavUrl != before.webdavUrl || after.webdavUser != before.webdavUser ||
                 after.telestoreUrl != before.telestoreUrl || after.telestoreTokenSealed != before.telestoreTokenSealed
-            if (moved) {
+            if (moved || after.phoneTag != before.phoneTag) {
                 _statuses.value = emptyMap()
                 refreshStatuses()
             }

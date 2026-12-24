@@ -22,6 +22,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.tribackup.app.backup.BackupEngine
 import com.tribackup.app.backup.BackupRef
+import com.tribackup.app.backup.mayBeFrom
 import com.tribackup.app.backup.PartType
 import com.tribackup.app.backup.RestoreOptions
 import com.tribackup.app.shell.Capability
@@ -37,6 +38,7 @@ internal fun partName(t: PartType): String = when (t) {
 @Composable
 internal fun RestoreSheet(
     ref: BackupRef,
+    tag: String,
     mode: PrivilegeMode,
     restorePermissions: Boolean,
     onDismiss: () -> Unit,
@@ -46,11 +48,11 @@ internal fun RestoreSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = MaterialTheme.colorScheme.surfaceContainer,
-    ) { RestoreSheetContent(ref, mode, restorePermissions, onConfirm) }
+    ) { RestoreSheetContent(ref, tag, mode, restorePermissions, onConfirm) }
 }
 
 @Composable
-internal fun RestoreSheetContent(ref: BackupRef, mode: PrivilegeMode, restorePermissions: Boolean, onConfirm: (RestoreOptions) -> Unit) {
+internal fun RestoreSheetContent(ref: BackupRef, tag: String, mode: PrivilegeMode, restorePermissions: Boolean, onConfirm: (RestoreOptions) -> Unit) {
     val m = ref.meta
     val ctx = LocalContext.current
     val phoneMayPrompt = remember { BackupEngine.phoneMayPrompt(ctx, m.packageName) }
@@ -71,6 +73,10 @@ internal fun RestoreSheetContent(ref: BackupRef, mode: PrivilegeMode, restorePer
     ) {
         Text("Restore ${m.label}", style = MaterialTheme.typography.headlineSmall, modifier = Modifier.semantics { heading() })
         Note("From ${placeInSentence(ref.place)}, ${formatTime(ctx, m.timestamp)}, version ${m.versionName ?: m.versionCode}", Modifier.padding(top = 4.dp, bottom = 12.dp))
+        if (!m.mayBeFrom(tag)) Note(
+            "Made on another phone: ${m.tag}." + if (dataOk) " Some apps may ask you to sign in again." else "",
+            Modifier.padding(bottom = 12.dp), LocalStatusColors.current.updated,
+        )
         // Only what this backup has is worth a switch.
         if (m.apks.isNotEmpty()) SwitchRow("App", "Installs this version", apk, horizontal = 0) { apk = it }
         if (hasData) SwitchRow("App data", if (dataOk) "Replaces the app's current logins and settings" else "Needs root on this phone", data, dataOk, 0) { data = it }

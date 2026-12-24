@@ -13,6 +13,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.unit.dp
@@ -52,9 +53,9 @@ class ScreenshotTest {
     private val names = listOf("Calculator", "Camera", "Maps", "Music player with a very long name indeed", "Notes", "Podcasts", "Recipes", "Weather", "Wallet")
     private val apps = names.mapIndexed { i, n -> AppEntry("org.example.app$i", n, "1.$i", 10, false, emptyList(), 10_000 + i, now - i * day) }
 
-    private fun meta(i: Int, version: Long = 10, age: Long = 1) = BackupMeta(
+    private fun meta(i: Int, version: Long = 10, age: Long = 1, tag: String? = "Poco X8 Pro") = BackupMeta(
         packageName = "org.example.app$i", label = names.getOrElse(i) { "Old game" }, versionName = "1.$i", versionCode = version,
-        timestamp = now - age * day, mode = "ROOT", apks = listOf("base.apk"),
+        timestamp = now - age * day, mode = "ROOT", tag = tag, apks = listOf("base.apk"),
         parts = listOf(BackupPart(PartType.DATA, "data.tar.zst.enc", 4_000_000), BackupPart(PartType.EXTERNAL_DATA, "ext_data.tar.zst.enc", 9_000_000)),
         permissions = listOf("android.permission.CAMERA"), encrypted = true, sizeBytes = 25_000_000,
     )
@@ -65,10 +66,10 @@ class ScreenshotTest {
                 put(if (i == 2) StorageType.WEBDAV else StorageType.TELESTORE, meta(i, v))
                 if (i in setOf(0, 1)) put(StorageType.LOCAL, meta(i, v, 3))
             }
-        ) }.toMap()
+        ) }.toMap() + ("org.example.app4" to BackupStatus(emptyMap(), mapOf(StorageType.TELESTORE to meta(4, tag = "Redmi Note 9"))))
     private val telegram = AppSettings(
         storageType = StorageType.TELESTORE, telestoreUrl = "https://example.com", telestoreUser = "someone", telestoreTokenSealed = "x",
-        encryption = true, encryptionPasswordSealed = "x",
+        encryption = true, encryptionPasswordSealed = "x", phoneTag = "Poco X8 Pro",
     )
     private val root = ShellManager.State(active = PrivilegeMode.ROOT, rootGranted = true, checking = false)
     private val basic = ShellManager.State(checking = false)
@@ -81,7 +82,7 @@ class ScreenshotTest {
         ),
     )
 
-    private fun shot(name: String, dark: Boolean = true, tab: Int? = null, tap: String? = null, content: @Composable () -> Unit) {
+    private fun shot(name: String, dark: Boolean = true, tab: Int? = null, tap: String? = null, dialog: Boolean = false, content: @Composable () -> Unit) {
         rule.setContent {
             TriBackupTheme(dark) {
                 Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
@@ -95,7 +96,8 @@ class ScreenshotTest {
         tap?.let { rule.onNodeWithText(it).performClick() }
         // Icons load on another thread, and endless progress bars never let the app go idle.
         rule.mainClock.advanceTimeBy(500)
-        rule.onRoot().captureRoboImage("build/screens/$name.png")
+        val node = if (dialog) rule.onNode(isDialog()) else rule.onRoot()
+        node.captureRoboImage("build/screens/$name.png")
     }
 
     @Composable
@@ -120,13 +122,21 @@ class ScreenshotTest {
 
     private val detail = MainViewModel.Detail(
         "org.example.app1", "Camera", apps[1], PartSizes(12_000_000, 4_000_000, 9_000_000, null), false,
-        listOf(BackupRef("a", meta(1, 9, 12), StorageType.TELESTORE), BackupRef("b", meta(1, 9, 26), StorageType.LOCAL)),
+        listOf(BackupRef("a", meta(1, 9, 12), StorageType.TELESTORE), BackupRef("b", meta(1, 9, 26, "Redmi Note 9"), StorageType.LOCAL)),
     )
 
-    @Test fun app() = shot("10-app") { AppDetailContent(detail, PrivilegeMode.ROOT, {}, {}, {}, {}) }
+    @Test fun app() = shot("10-app") { AppDetailContent(detail, telegram.phoneTag, PrivilegeMode.ROOT, {}, {}, {}, {}) }
     @Test fun appBasic() = shot("11-app-basic", dark = false) {
-        AppDetailContent(detail.copy(backups = emptyList()), PrivilegeMode.NORMAL, {}, {}, {}, {})
+        AppDetailContent(detail.copy(backups = emptyList()), telegram.phoneTag, PrivilegeMode.NORMAL, {}, {}, {}, {})
     }
+
+    private val phones = MainViewModel.Phones(
+        list = listOf(
+            MainViewModel.Phone("Poco X8 Pro", List(6) { BackupRef("a$it", meta(it), StorageType.TELESTORE) }),
+            MainViewModel.Phone("Redmi Note 9", listOf(BackupRef("b", meta(1), StorageType.TELESTORE), BackupRef("c", meta(1), StorageType.LOCAL))),
+            MainViewModel.Phone(null, listOf(BackupRef("d", meta(1, tag = null), StorageType.LOCAL))),
+        )
+    )
 
     @Composable
     private fun Sheet(content: @Composable () -> Unit) =
@@ -138,7 +148,7 @@ class ScreenshotTest {
     @Test fun backupSheetMore() = shot("13-backup-sheet-more", dark = false, tap = "More options") {
         Sheet { BackupSheetContent(MainViewModel.BackupRequest(apps.map { it.packageName }), telegram, PrivilegeMode.ADB, apps, statuses, place) {} }
     }
-    @Test fun restoreSheet() = shot("14-restore-sheet") { Sheet { RestoreSheetContent(BackupRef("a", meta(1), StorageType.TELESTORE), PrivilegeMode.ADB, true) {} } }
+    @Test fun restoreSheet() = shot("14-restore-sheet") { Sheet { RestoreSheetContent(BackupRef("a", meta(1, tag = "Redmi Note 9"), StorageType.TELESTORE), telegram.phoneTag, PrivilegeMode.ADB, true) {} } }
     @Test fun progress() = shot("15-progress") { ProgressScreen(running, {}, {}, {}, {}) }
     @Test fun progressDone() = shot("16-progress-done", dark = false) {
         ProgressScreen(running.copy(running = false, summary = "Backed up 7 of 9 apps, 1 already backed up, 1 failed", errors = listOf("x")), {}, {}, {}, {})
@@ -152,5 +162,7 @@ class ScreenshotTest {
     @Test fun schedulePage() = shot("21-schedule") { SchedulePage(telegram.copy(scheduleEnabled = true), {}, {}) }
     @Test fun passwordPage() = shot("22-password") { PasswordPage(telegram, {}, {}, {}) }
     @Test fun accessPage() = shot("23-access") { AccessPage(basic, ModePreference.AUTO, {}, {}, {}) }
+    @Test fun tagPage() = shot("25-tag") { TagPageContent(telegram.phoneTag, phones, {}, {}, {}) }
+    @Test fun tagDialog() = shot("26-tag-other", tap = "Redmi Note 9", dialog = true) { TagPageContent(telegram.phoneTag, phones, {}, {}, {}) }
     @Test fun advancedPage() = shot("24-advanced", dark = false) { AdvancedPage(telegram, {}, {}) }
 }

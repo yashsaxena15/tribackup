@@ -16,6 +16,10 @@ Swift Backup has the same limit.
 
 **Storage:** any local folder you pick (internal, SD card, USB), a WebDAV server, or **TeleStore (Telegram)**.
 
+### Phone tags
+
+Every backup carries the tag of the phone it was made on (Settings › Phone tag; the phone's own name to begin with), so several phones can share one place. A phone only clears out or replaces backups with its own tag. Versions before 0.4.0 beta 3 don't know tags and clear out any phone's backups, so update every phone that shares a place.
+
 ### TeleStore (Telegram)
 
 Settings › Backup location › TeleStore (Telegram), then sign in:

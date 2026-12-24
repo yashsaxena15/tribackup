@@ -50,6 +50,7 @@ internal object AppIcons {
     val Restore = icon("M5 12A7 7 0 1 0 7.2 6.9L5 9", "M5 4.5V9H9.5")
     val More = icon(circle(12f, 5.5f, 0.6f), circle(12f, 12f, 0.6f), circle(12f, 18.5f, 0.6f))
     val Sort = icon("M7 5V19M4 16L7 19L10 16M13 7H20M13 12H18M13 17H16")
+    val Tag = icon("M4 5.5A1.5 1.5 0 0 1 5.5 4H11.5L20 12.5L12.5 20L4 11.5z", circle(8.3f, 8.3f, 1f))
     val Info = icon(circle(12f, 12f, 8f), "M12 11V16M12 8V8.2")
     val Warning = icon("M12 4.5L21 19.5H3z", "M12 10V14M12 16.8V17")
     val Skip = icon("M6 12H18")

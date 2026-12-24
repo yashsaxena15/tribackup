@@ -180,7 +180,8 @@ internal fun BackupSheetContent(
         val skipping = !single && backedUp > 0 && existing == ExistingBackup.SKIP
         Note(
             (if (skipping) "${countApps(backedUp)} already on ${placeInSentence(place)} will be skipped. " else "") +
-                (if (s.keepBackups == 1) "Only the newest backup of each app is kept there." else "The newest ${s.keepBackups} backups of each app are kept there.") +
+                (if (s.keepBackups == 1) "Only the newest backup of each app from this phone is kept there." else "The newest ${s.keepBackups} backups of each app from this phone are kept there.") +
+                " Tagged “${s.phoneTag}”." +
                 if (s.encryption) " App data is locked with your password." else "",
             Modifier.padding(vertical = 12.dp),
         )

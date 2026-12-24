@@ -50,6 +50,7 @@ import com.tribackup.app.shell.ShizukuManager
 
 internal enum class SettingsPage(val title: String) {
     PLACE("Where backups go"),
+    TAG("Phone tag"),
     CONTENT("What gets saved"),
     SCHEDULE("Automatic backups"),
     PASSWORD("Password"),
@@ -90,6 +91,8 @@ internal fun SettingsList(s: AppSettings, mode: PrivilegeMode, onOpen: (Settings
         GroupCard {
             row(SettingsPage.PLACE, if (s.storageConfigured) placeName(s) else "Not chosen yet", placeIcon(s.storageType))
             RowDivider()
+            row(SettingsPage.TAG, s.phoneTag, AppIcons.Tag)
+            RowDivider()
             row(SettingsPage.CONTENT, saved, AppIcons.Box)
             RowDivider()
             row(SettingsPage.SCHEDULE, if (s.scheduleEnabled) intervalLabel(s.scheduleIntervalHours) else "Off", AppIcons.Clock)
@@ -115,6 +118,7 @@ internal fun SettingsPageScreen(vm: MainViewModel, page: SettingsPage, onBack: (
     val shell by vm.shellState.collectAsStateWithLifecycle()
     when (page) {
         SettingsPage.PLACE -> PlacePage(vm, s, onBack)
+        SettingsPage.TAG -> TagPage(vm, s, onBack)
         SettingsPage.CONTENT -> ContentPage(s, shell.active, onBack, vm::update)
         SettingsPage.SCHEDULE -> SchedulePage(s, onBack, vm::update)
         SettingsPage.PASSWORD -> PasswordPage(s, onBack, vm::update, vm::setEncryptionPassword)
@@ -369,7 +373,7 @@ internal fun RestorePage(s: AppSettings, onBack: () -> Unit, change: Change) {
 internal fun AdvancedPage(s: AppSettings, onBack: () -> Unit, change: Change) {
     Page(SettingsPage.ADVANCED.title, onBack) {
         GroupCard {
-            SliderRow("Backups to keep for each app", s.keepBackups, 1..10, "Older ones are deleted") { v -> change { it.copy(keepBackups = v) } }
+            SliderRow("Backups to keep for each app", s.keepBackups, 1..10, "This phone's older ones are deleted") { v -> change { it.copy(keepBackups = v) } }
         }
         GroupCard {
             SwitchRow("Compression", "Makes backups smaller (zstd)", s.compression) { v -> change { it.copy(compression = v) } }

@@ -70,12 +70,19 @@ data class AppSettings(
     val restorePermissions: Boolean = true,
 ) {
     val hasPassword get() = encryptionPasswordSealed != null
-    val storageConfigured
-        get() = when (storageType) {
-            StorageType.LOCAL -> localTreeUri != null
-            StorageType.WEBDAV -> webdavUrl.isNotBlank()
-            StorageType.TELESTORE -> telestoreUrl.isNotBlank() && telestoreTokenSealed != null
-        }
+    fun isConfigured(place: StorageType) = when (place) {
+        StorageType.LOCAL -> localTreeUri != null
+        StorageType.WEBDAV -> webdavUrl.isNotBlank()
+        StorageType.TELESTORE -> telestoreUrl.isNotBlank() && telestoreTokenSealed != null
+    }
+
+    /** Whether the usual place for new backups is ready. */
+    val storageConfigured get() = isConfigured(storageType)
+    val configuredPlaces get() = StorageType.entries.filter(::isConfigured)
+
+    /** Settings after setting [place] up: it becomes the usual one if asked, or if there is none yet. */
+    fun withPlace(place: StorageType, makeUsual: Boolean) =
+        copy(storageType = if (makeUsual || !storageConfigured) place else storageType)
 }
 
 private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(name = "settings")

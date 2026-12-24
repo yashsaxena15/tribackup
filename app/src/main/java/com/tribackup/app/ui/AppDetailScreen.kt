@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.AlertDialog
@@ -63,7 +64,7 @@ internal fun AppDetailScreen(d: MainViewModel.Detail, vm: MainViewModel, onResto
         AlertDialog(
             onDismissRequest = { deleting = null },
             title = { Text("Delete this backup?") },
-            text = { Text("This can't be undone.") },
+            text = { Text("It will be deleted from ${placeInSentence(ref.place)}. This can't be undone.") },
             confirmButton = { TextButton(onClick = { deleting = null; vm.deleteBackup(ref) }) { Text("Delete") } },
             dismissButton = { TextButton(onClick = { deleting = null }) { Text("Cancel") } },
         )
@@ -100,11 +101,11 @@ internal fun AppDetailContent(
                         val newest = d.backups.firstOrNull()?.meta
                         val (note, color) = when {
                             d.app == null -> "Not on this phone" to muted
-                            d.error != null -> "" to muted
                             d.loading && newest == null -> "Checking your backups…" to muted
+                            newest == null && d.error != null -> "" to muted
                             newest == null -> "Not backed up" to c.updated
                             newest.versionCode != d.app.versionCode -> "New version since your last backup" to c.updated
-                            else -> "Backed up ${timeAgo(newest.timestamp)}" to c.safe
+                            else -> "Backed up to ${placeInSentence(d.backups.first().place)} ${timeAgo(newest.timestamp)}" to c.safe
                         }
                         if (note.isNotEmpty()) Note(note, color = color)
                     }
@@ -117,11 +118,11 @@ internal fun AppDetailContent(
             }
             item { SectionLabel("Your backups") }
             when {
-                d.error != null -> item { Note("Can't read your backups: ${d.error}", Modifier.padding(horizontal = 4.dp), MaterialTheme.colorScheme.error) }
+                d.error != null -> item { Note(d.error, Modifier.padding(horizontal = 4.dp), MaterialTheme.colorScheme.error) }
                 d.loading && d.backups.isEmpty() -> item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
                 d.backups.isEmpty() -> item { Note("None yet. Your first backup will show here.", Modifier.padding(horizontal = 4.dp)) }
             }
-            items(d.backups, key = { it.id }) { ref ->
+            items(d.backups, key = { "${it.place}/${it.id}" }) { ref ->
                 BackupCard(ref, d.app, onRestore = { onRestore(ref) }, onDelete = { onDelete(ref) })
             }
             item { Note(d.packageName, Modifier.padding(horizontal = 4.dp)) }
@@ -182,6 +183,14 @@ private fun BackupCard(ref: BackupRef, app: AppEntry?, onRestore: () -> Unit, on
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text(formatTime(ctx, m.timestamp), style = MaterialTheme.typography.titleMedium)
+                Row(
+                    Modifier.padding(vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Icon(placeIcon(ref.place), null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary)
+                    Note("On ${placeInSentence(ref.place)}", color = MaterialTheme.colorScheme.primary)
+                }
                 Note(
                     "Version ${m.versionName ?: m.versionCode}" + (if (app?.versionCode == m.versionCode) " (same as now)" else "") +
                         ", ${formatSize(ctx, m.sizeBytes)}" + if (m.encrypted) ", locked" else ""

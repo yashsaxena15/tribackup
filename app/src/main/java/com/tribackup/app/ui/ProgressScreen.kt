@@ -28,6 +28,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.tribackup.app.backup.Operations
+import com.tribackup.app.settings.StorageType
 
 private val Operations.Progress.isRestore get() = title == "Restore"
 
@@ -79,7 +80,12 @@ internal fun ProgressScreen(
                         modifier = Modifier.semantics { heading(); liveRegion = LiveRegionMode.Polite },
                     )
                     if (!finished) {
-                        Note(if (p.isRestore) "Keep TriBackup open until this is done." else "You can leave this screen. The backup keeps going.")
+                        Note(
+                            when {
+                                p.isRestore -> (p.place?.let { "From ${placeInSentence(it)}. " } ?: "") + "Keep TriBackup open until this is done."
+                                else -> (p.place?.let { "Saving to ${placeInSentence(it)}. " } ?: "") + "You can leave this screen."
+                            }
+                        )
                         Bar(p)
                         if (p.isRestore && p.step.isNotBlank()) Note(p.step)
                     }
@@ -93,7 +99,7 @@ internal fun ProgressScreen(
                         AppLine(p.packageName, p.item, p.step.ifBlank { "Working…" }, null)
                     }
                     // Newest first, so the list doesn't need scrolling to follow it.
-                    p.results.asReversed().forEach { AppLine(it.packageName, it.label, note(it), it.outcome) }
+                    p.results.asReversed().forEach { AppLine(it.packageName, it.label, note(it, p.place), it.outcome) }
                 }
             }
         }
@@ -110,9 +116,9 @@ internal fun ProgressScreen(
     }
 }
 
-private fun note(r: Operations.AppResult) = when (r.outcome) {
-    Operations.Outcome.DONE -> "Done"
-    Operations.Outcome.SKIPPED -> "Already backed up"
+private fun note(r: Operations.AppResult, place: StorageType?) = when (r.outcome) {
+    Operations.Outcome.DONE -> if (place != null) "Saved to ${placeInSentence(place)}" else "Done"
+    Operations.Outcome.SKIPPED -> if (place != null) "Already on ${placeInSentence(place)}" else "Already backed up"
     Operations.Outcome.FAILED -> r.note ?: "Failed"
 }
 

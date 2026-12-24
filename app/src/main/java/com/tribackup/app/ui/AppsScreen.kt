@@ -63,6 +63,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.tribackup.app.backup.AppEntry
 import com.tribackup.app.backup.BackupMeta
 import com.tribackup.app.backup.BackupStatus
+import com.tribackup.app.settings.StorageType
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlin.math.abs
@@ -188,17 +189,18 @@ internal fun AppsContent(
 
         LazyColumn(Modifier.weight(1f).fillMaxWidth(), state = listState, contentPadding = PaddingValues(vertical = 8.dp)) {
             if (showArchived) items(filteredArchived, key = { it.packageName }) { m ->
-                AppRow(m.packageName, m.label, "Backed up ${timeAgo(m.timestamp)}", LocalStatusColors.current.safe, null, { onOpen(m.packageName) }, null)
+                val places = statuses[m.packageName]?.places?.keys.orEmpty()
+                AppRow(m.packageName, m.label, backedUpNote(places, m.timestamp), LocalStatusColors.current.safe, places, null, { onOpen(m.packageName) }, null)
             } else items(filtered, key = { it.packageName }) { app ->
                 val status = statuses[app.packageName]
                 val c = LocalStatusColors.current
                 val (note, color) = when (health(app, status)) {
-                    BackupHealth.SAFE -> "Backed up ${timeAgo(status!!.latest.timestamp)}" to c.safe
+                    BackupHealth.SAFE -> backedUpNote(status!!.places.filterValues { it.versionCode == app.versionCode }.keys, status.latest.timestamp) to c.safe
                     BackupHealth.UPDATED -> "New version since your backup" to c.updated
                     BackupHealth.NONE -> (if (checking) "Checking…" else "Not backed up") to MaterialTheme.colorScheme.onSurfaceVariant
                 }
                 AppRow(
-                    app.packageName, app.label, note, color,
+                    app.packageName, app.label, note, color, status?.places?.keys.orEmpty(),
                     checked = if (selecting) app.packageName in selected else null,
                     onClick = { if (selecting) onToggle(app.packageName) else onOpen(app.packageName) },
                     onLongClick = { onToggle(app.packageName) },
@@ -211,6 +213,9 @@ internal fun AppsContent(
         if (selected.isNotEmpty()) Box(Modifier.padding(16.dp)) { MainButton("Back up ${countApps(selected.size)}") { onBackup(selected) } }
     }
 }
+
+private fun backedUpNote(places: Collection<StorageType>, time: Long) =
+    "Backed up to ${placesInSentence(places)} ${timeAgo(time)}"
 
 @Composable
 private fun SearchBox(query: String, count: Int, onChange: (String) -> Unit) {
@@ -271,6 +276,7 @@ private fun AppRow(
     label: String,
     note: String,
     noteColor: Color,
+    places: Set<StorageType>,
     checked: Boolean?,
     onClick: () -> Unit,
     onLongClick: (() -> Unit)?,
@@ -290,5 +296,10 @@ private fun AppRow(
             Note(note, color = noteColor)
         }
         if (checked != null) Checkbox(checked = checked, onCheckedChange = null)
+        else Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            places.sorted().forEach {
+                Icon(placeIcon(it), "Has a backup on ${placeInSentence(it)}", Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
     }
 }

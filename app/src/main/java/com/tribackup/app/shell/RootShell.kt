@@ -26,7 +26,7 @@ class RootShell : PrivilegedShell {
         val err = ProcessUtil.Drain(p.errorStream)
         return CloseHookOutputStream(p.outputStream) {
             val code = p.waitFor()
-            if (code != 0) throw IOException("`$cmd` failed ($code): ${err.text().ifBlank { out.text() }.trim()}")
+            if (code != 0) throw ShellException(cmd, "$code", err.text().ifBlank { out.text() }.trim())
         }
     }
 }

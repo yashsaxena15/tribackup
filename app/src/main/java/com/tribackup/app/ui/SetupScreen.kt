@@ -38,7 +38,7 @@ internal fun SetupScreen(vm: MainViewModel, onAccess: () -> Unit) {
     val s by vm.settings.collectAsStateWithLifecycle()
     val shell by vm.shellState.collectAsStateWithLifecycle()
     var ask by remember { mutableStateOf(false) }
-    SetupContent(s, shell, rememberPlaceActions(vm, s), onAccess, onPassword = { ask = true }, onDone = vm::finishSetup)
+    SetupContent(s, shell, rememberPlaceActions(vm, s, makeUsual = true), onAccess, onPassword = { ask = true }, onDone = vm::finishSetup)
     if (ask) PasswordDialog(onDismiss = { ask = false }) { pw ->
         ask = false
         vm.setEncryptionPassword(pw)

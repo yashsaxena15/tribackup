@@ -36,7 +36,7 @@ class ShizukuShell(private val service: IShellService) : PrivilegedShell {
         val pfd = service.execRead(cmd, token)
         return CountingCloseInputStream(ParcelFileDescriptor.AutoCloseInputStream(pfd)) { total ->
             val r = service.waitFor(token)
-            if (r[0] != "0" && total == 0L) throw IOException("`$cmd` failed (${r[0]}): ${r[1].trim()}")
+            if (r[0] != "0" && total == 0L) throw ShellException(cmd, r[0], r[1].trim())
         }
     }
 
@@ -45,7 +45,7 @@ class ShizukuShell(private val service: IShellService) : PrivilegedShell {
         val pfd = service.execWrite(cmd, token)
         return CloseHookOutputStream(ParcelFileDescriptor.AutoCloseOutputStream(pfd)) {
             val r = service.waitFor(token)
-            if (r[0] != "0") throw IOException("`$cmd` failed (${r[0]}): ${r[1].trim()}")
+            if (r[0] != "0") throw ShellException(cmd, r[0], r[1].trim())
         }
     }
 }

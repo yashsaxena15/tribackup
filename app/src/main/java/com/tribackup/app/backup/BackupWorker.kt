@@ -56,6 +56,7 @@ class BackupWorker(context: Context, params: WorkerParameters) : CoroutineWorker
         // A stopped app gets no messages until it's opened again, and a stopped VPN cuts the connection.
         // Nobody is there to reopen them after a scheduled backup, so it leaves apps running.
         val s = if (scheduled) saved.copy(stopAppBeforeBackup = false) else choice?.applyTo(saved) ?: saved
+        Operations.update { it.copy(place = s.storageType) }
         val engine = try {
             repo.engine(interactive = false, s = s)
         } catch (e: Exception) {
@@ -140,11 +141,12 @@ class BackupWorker(context: Context, params: WorkerParameters) : CoroutineWorker
             obb = inputData.getBoolean(KEY_OBB, false),
             permissions = inputData.getBoolean(KEY_PERMISSIONS, false),
             existing = ExistingBackup.valueOf(existing),
+            place = StorageType.valueOf(inputData.getString(KEY_PLACE) ?: return null),
         )
     }
 
     private fun finish(summary: String, errors: List<String>, results: List<Operations.AppResult> = emptyList()) {
-        Operations.set(Operations.Progress(running = false, summary = summary, errors = errors, results = results.toList()))
+        Operations.set(Operations.Progress(running = false, summary = summary, errors = errors, results = results.toList(), place = Operations.state.value.place))
         val nm = applicationContext.getSystemService(NotificationManager::class.java)
         val n = NotificationCompat.Builder(applicationContext, App.CHANNEL_RESULT)
             .setSmallIcon(R.drawable.ic_stat_backup)
@@ -163,6 +165,7 @@ class BackupWorker(context: Context, params: WorkerParameters) : CoroutineWorker
         private const val KEY_OBB = "obb"
         private const val KEY_PERMISSIONS = "permissions"
         private const val KEY_EXISTING = "existing"
+        private const val KEY_PLACE = "place"
         private const val NOTIF_PROGRESS = 1
         private const val NOTIF_RESULT = 2
         private const val WORK_PERIODIC = "scheduled_backup"
@@ -182,6 +185,7 @@ class BackupWorker(context: Context, params: WorkerParameters) : CoroutineWorker
                         KEY_EXT_DATA to choice.externalData,
                         KEY_OBB to choice.obb,
                         KEY_PERMISSIONS to choice.permissions,
+                        KEY_PLACE to choice.place.name,
                         KEY_EXISTING to choice.existing.name,
                     )
                 )

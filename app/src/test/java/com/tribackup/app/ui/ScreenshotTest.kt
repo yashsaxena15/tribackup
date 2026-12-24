@@ -60,7 +60,12 @@ class ScreenshotTest {
     )
 
     private val statuses = mapOf(0 to 10L, 1 to 9L, 2 to 10L, 5 to 10L, 6 to 9L, 8 to 10L)
-        .map { (i, v) -> "org.example.app$i" to BackupStatus(meta(i, v), 1) }.toMap()
+        .map { (i, v) -> "org.example.app$i" to BackupStatus(
+            buildMap {
+                put(if (i == 2) StorageType.WEBDAV else StorageType.TELESTORE, meta(i, v))
+                if (i in setOf(0, 1)) put(StorageType.LOCAL, meta(i, v, 3))
+            }
+        ) }.toMap()
     private val telegram = AppSettings(
         storageType = StorageType.TELESTORE, telestoreUrl = "https://example.com", telestoreUser = "someone", telestoreTokenSealed = "x",
         encryption = true, encryptionPasswordSealed = "x",
@@ -69,7 +74,7 @@ class ScreenshotTest {
     private val basic = ShellManager.State(checking = false)
     private val place = PlaceActions({}, {}, {})
     private val running = Operations.Progress(
-        running = true, title = "Backup", current = 4, total = 9, item = "Weather", packageName = "org.example.app7", step = "Sending to Telegram… 35%",
+        running = true, title = "Backup", place = StorageType.TELESTORE, current = 4, total = 9, item = "Weather", packageName = "org.example.app7", step = "Sending to Telegram… 35%",
         results = listOf(
             AppResult("org.example.app1", "Camera", Outcome.DONE), AppResult("org.example.app0", "Calculator", Outcome.SKIPPED),
             AppResult("org.example.app4", "Notes", Outcome.FAILED, "Not enough space in the backup folder"),
@@ -101,7 +106,7 @@ class ScreenshotTest {
     private fun Apps(selected: Set<String>) =
         AppsContent(apps, listOf(meta(20)), false, selected, statuses, false, LazyListState(), {}, {}, {}, {}, {}, {})
 
-    private val allSafe = apps.indices.associate { "org.example.app$it" to BackupStatus(meta(it), 1) }
+    private val allSafe = apps.indices.associate { "org.example.app$it" to BackupStatus(mapOf(StorageType.TELESTORE to meta(it))) }
 
     @Test fun home() = shot("01-home", tab = 0) { Home(telegram, root, statuses) }
     @Test fun homeLight() = shot("02-home-light", dark = false, tab = 0) { Home(telegram, root, statuses) }
@@ -115,7 +120,7 @@ class ScreenshotTest {
 
     private val detail = MainViewModel.Detail(
         "org.example.app1", "Camera", apps[1], PartSizes(12_000_000, 4_000_000, 9_000_000, null), false,
-        listOf(BackupRef("a", meta(1, 9, 12)), BackupRef("b", meta(1, 9, 26))),
+        listOf(BackupRef("a", meta(1, 9, 12), StorageType.TELESTORE), BackupRef("b", meta(1, 9, 26), StorageType.LOCAL)),
     )
 
     @Test fun app() = shot("10-app") { AppDetailContent(detail, PrivilegeMode.ROOT, {}, {}, {}, {}) }
@@ -128,12 +133,12 @@ class ScreenshotTest {
         Surface(color = MaterialTheme.colorScheme.surfaceContainer) { Box(Modifier.padding(top = 28.dp)) { content() } }
 
     @Test fun backupSheet() = shot("12-backup-sheet") {
-        Sheet { BackupSheetContent(MainViewModel.BackupRequest(apps.map { it.packageName }), telegram, PrivilegeMode.ROOT, apps, statuses) {} }
+        Sheet { BackupSheetContent(MainViewModel.BackupRequest(apps.map { it.packageName }), telegram, PrivilegeMode.ROOT, apps, statuses, place) {} }
     }
     @Test fun backupSheetMore() = shot("13-backup-sheet-more", dark = false, tap = "More options") {
-        Sheet { BackupSheetContent(MainViewModel.BackupRequest(apps.map { it.packageName }), telegram, PrivilegeMode.ADB, apps, statuses) {} }
+        Sheet { BackupSheetContent(MainViewModel.BackupRequest(apps.map { it.packageName }), telegram, PrivilegeMode.ADB, apps, statuses, place) {} }
     }
-    @Test fun restoreSheet() = shot("14-restore-sheet") { Sheet { RestoreSheetContent(BackupRef("a", meta(1)), PrivilegeMode.ADB, true) {} } }
+    @Test fun restoreSheet() = shot("14-restore-sheet") { Sheet { RestoreSheetContent(BackupRef("a", meta(1), StorageType.TELESTORE), PrivilegeMode.ADB, true) {} } }
     @Test fun progress() = shot("15-progress") { ProgressScreen(running, {}, {}, {}, {}) }
     @Test fun progressDone() = shot("16-progress-done", dark = false) {
         ProgressScreen(running.copy(running = false, summary = "Backed up 7 of 9 apps, 1 already backed up, 1 failed", errors = listOf("x")), {}, {}, {}, {})

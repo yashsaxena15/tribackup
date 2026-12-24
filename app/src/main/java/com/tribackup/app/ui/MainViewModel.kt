@@ -29,6 +29,9 @@ import com.tribackup.app.telestore.TsDirectConfig
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -104,7 +107,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     init {
         viewModelScope.launch {
             val s = repo.settings.current()
-            _needsSetup.value = !s.setupDone && !s.storageConfigured
+            _needsSetup.value = !s.setupDone && s.configuredPlaces.isEmpty()
             ShellManager.resolve(ctx, s.mode, interactive = false)
             BackupWorker.applySchedule(ctx, s)
             refreshApps()
@@ -139,18 +142,26 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         statusJob?.cancel()
         statusJob = viewModelScope.launch {
             _loadingStatuses.value = true
-            try {
-                val catalog = repo.catalog()
-                val packages = catalog?.packages().orEmpty()
-                _statuses.update { old -> old.filterKeys { it in packages } }
-                for (pkg in packages) {
-                    val status = catalog?.status(pkg)
-                    _statuses.update { if (status != null) it + (pkg to status) else it - pkg }
+            val catalogs = repo.catalogs()
+            fun put(pkg: String, place: StorageType, meta: BackupMeta?) = _statuses.update { old ->
+                val places = old[pkg]?.places.orEmpty().let { if (meta != null) it + (place to meta) else it - place }
+                if (places.isEmpty()) old - pkg else old + (pkg to BackupStatus(places))
+            }
+            // Backups in a place that was taken out of TriBackup aren't shown any more.
+            for (pkg in _statuses.value.keys) for (place in StorageType.entries - catalogs.keys) put(pkg, place, null)
+            // One place that can't be reached must not hide what the others have.
+            coroutineScope {
+                for ((place, catalog) in catalogs) launch {
+                    try {
+                        val packages = catalog.packages()
+                        for (pkg in _statuses.value.keys - packages.toSet()) put(pkg, place, null)
+                        for (pkg in packages) put(pkg, place, catalog.latest(pkg))
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        toast("Can't read your backups on ${placeInSentence(place)}: ${e.message}")
+                    }
                 }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                toast("Can't read existing backups: ${e.message}")
             }
             _loadingStatuses.value = false
         }
@@ -178,7 +189,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     /** Opens the sheet that asks what to back up. */
     fun requestBackup(pkgs: Collection<String>) {
         val s = settings.value
-        if (!s.storageConfigured) return toast("Choose a backup location in Settings first")
+        if (s.configuredPlaces.isEmpty()) return toast("Choose where backups go first")
         if (s.encryption && !s.hasPassword) return toast("Set an encryption password first")
         if (pkgs.isEmpty()) return toast("Nothing selected")
         if (progress.value.running) return toast("A backup is already running")
@@ -241,9 +252,18 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 val sizes = measure(app)
                 set { it.copy(sizes = sizes) }
             }
-            runCatching { repo.catalog()?.list(d.packageName).orEmpty() }
-                .onSuccess { list -> set { it.copy(loading = false, backups = list) } }
-                .onFailure { e -> set { it.copy(loading = false, error = e.message) } }
+            val found = repo.catalogs().map { (place, catalog) ->
+                async { place to runCatching { catalog.list(d.packageName) } }
+            }.awaitAll()
+            set {
+                it.copy(
+                    loading = false,
+                    backups = found.flatMap { (_, r) -> r.getOrDefault(emptyList()) }.sortedByDescending { ref -> ref.meta.timestamp },
+                    error = found.mapNotNull { (place, r) ->
+                        r.exceptionOrNull()?.let { e -> "Can't read your backups on ${placeInSentence(place)}: ${e.message}" }
+                    }.joinToString("\n").ifEmpty { null },
+                )
+            }
         }
     }
 
@@ -277,11 +297,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
         val label = ref.meta.label
         Operations.set(
-            Operations.Progress(running = true, title = "Restore", item = label, packageName = ref.meta.packageName, current = 1, total = 1)
+            Operations.Progress(running = true, title = "Restore", item = label, packageName = ref.meta.packageName, place = ref.place, current = 1, total = 1)
         )
         viewModelScope.launch {
             try {
-                repo.engine(interactive = true).restore(ref, opts) { step -> Operations.update { it.copy(step = step) } }
+                val from = repo.settings.current().copy(storageType = ref.place)
+                repo.engine(interactive = true, s = from).restore(ref, opts) { step -> Operations.update { it.copy(step = step) } }
                 Operations.set(Operations.Progress(summary = "Restored $label"))
                 refreshApps()
             } catch (e: InstallBlockedException) {
@@ -298,7 +319,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun deleteBackup(ref: BackupRef) {
         viewModelScope.launch {
-            runCatching { repo.catalog()?.delete(ref) }
+            runCatching { repo.catalogs()[ref.place]?.delete(ref) }
                 .onFailure { toast("Delete failed: ${it.message}") }
             loadDetail()
             refreshStatuses()
@@ -316,7 +337,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             val after = repo.settings.current()
             if (after.mode != before.mode) ShellManager.resolve(ctx, after.mode, interactive = true)
             if (after.includeSystemApps != before.includeSystemApps) refreshApps()
-            val moved = after.storageType != before.storageType || after.localTreeUri != before.localTreeUri ||
+            val moved = after.localTreeUri != before.localTreeUri ||
                 after.webdavUrl != before.webdavUrl || after.webdavUser != before.webdavUser ||
                 after.telestoreUrl != before.telestoreUrl || after.telestoreTokenSealed != before.telestoreTokenSealed
             if (moved) {
@@ -331,15 +352,16 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         it.copy(encryptionPasswordSealed = SecretStore.seal(pw), encryption = true)
     }
 
-    fun setLocalFolder(uri: Uri) {
+    // The places. [makeUsual]: new backups go there from now on, also the automatic ones.
+
+    fun setLocalFolder(uri: Uri, makeUsual: Boolean) {
         val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
         runCatching { ctx.contentResolver.takePersistableUriPermission(uri, flags) }
-        update { it.copy(storageType = StorageType.LOCAL, localTreeUri = uri.toString()) }
+        update { it.withPlace(StorageType.LOCAL, makeUsual).copy(localTreeUri = uri.toString()) }
     }
 
-    fun setWebDav(url: String, user: String, password: String?) = update {
-        it.copy(
-            storageType = StorageType.WEBDAV,
+    fun setWebDav(url: String, user: String, password: String?, makeUsual: Boolean) = update {
+        it.withPlace(StorageType.WEBDAV, makeUsual).copy(
             webdavUrl = url.trim(),
             webdavUser = user.trim(),
             webdavPasswordSealed = password?.let(SecretStore::seal) ?: it.webdavPasswordSealed,
@@ -351,14 +373,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     val telegram = App.telegram(app)
 
     /** Signs in to TeleStore, keeps the token sealed, and starts Telegram on this phone. */
-    suspend fun signInTeleStore(server: String, user: String, password: String) {
+    suspend fun signInTeleStore(server: String, user: String, password: String, makeUsual: Boolean) {
         val client = TeleStoreClient(server, null)
         val reply = client.login(user, password)
         val authed = TeleStoreClient(server, reply.token)
         val sealed = SecretStore.seal(reply.token)
         update {
-            it.copy(
-                storageType = StorageType.TELESTORE,
+            it.withPlace(StorageType.TELESTORE, makeUsual).copy(
                 telestoreUrl = authed.baseUrl.toString(),
                 telestoreUser = reply.username ?: user.trim(),
                 telestoreTokenSealed = sealed,
@@ -392,7 +413,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             val s = repo.settings.current()
             s.telestoreTokenSealed?.let(SecretStore::open)?.let { TeleStoreClient(s.telestoreUrl, it).logout() }
             runCatching { telegram.signOut() }
-            update { it.copy(telestoreTokenSealed = null, storageType = if (it.storageType == StorageType.TELESTORE) StorageType.LOCAL else it.storageType) }
+            update {
+                val left = it.copy(telestoreTokenSealed = null)
+                if (left.storageConfigured) left else left.copy(storageType = left.configuredPlaces.firstOrNull() ?: StorageType.LOCAL)
+            }
         }
     }
 

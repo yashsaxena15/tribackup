@@ -7,6 +7,9 @@ import java.io.OutputStream
 import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
 
+/** A command that ended with an error; [output] is what it printed about it. */
+internal class ShellException(cmd: String, code: String, val output: String) : IOException("`$cmd` failed ($code): $output")
+
 internal object ProcessUtil {
 
     /** Collects a stream on a background thread so the child process never blocks on a full pipe. */

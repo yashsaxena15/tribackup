@@ -37,6 +37,7 @@ import com.tribackup.app.backup.BackupChoice
 import com.tribackup.app.backup.BackupStatus
 import com.tribackup.app.backup.ExistingBackup
 import com.tribackup.app.settings.AppSettings
+import com.tribackup.app.settings.StorageType
 import com.tribackup.app.shell.Capability
 import com.tribackup.app.shell.PrivilegeMode
 import java.util.Date
@@ -60,7 +61,7 @@ internal fun BackupSheet(vm: MainViewModel, onStart: (BackupChoice) -> Unit) {
         onDismissRequest = vm::dismissRequest,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = MaterialTheme.colorScheme.surfaceContainer,
-    ) { BackupSheetContent(req, s, shell.active, apps, statuses, onStart) }
+    ) { BackupSheetContent(req, s, shell.active, apps, statuses, rememberPlaceActions(vm, s, makeUsual = false), onStart) }
 }
 
 @Composable
@@ -70,6 +71,7 @@ internal fun BackupSheetContent(
     mode: PrivilegeMode,
     apps: List<AppEntry>,
     statuses: Map<String, BackupStatus>,
+    setUp: PlaceActions,
     onStart: (BackupChoice) -> Unit,
 ) {
     val ctx = LocalContext.current
@@ -77,8 +79,12 @@ internal fun BackupSheetContent(
     val sizes = req.sizes
     val measuring = app != null && sizes == null
 
+    // Starts with the usual place. One that isn't set up yet is picked as soon as it is.
+    var wanted by remember(req.packages) { mutableStateOf(s.storageType) }
+    val place = if (s.isConfigured(wanted)) wanted else if (s.storageConfigured) s.storageType else s.configuredPlaces.firstOrNull() ?: s.storageType
+
     val versions = remember(apps) { apps.associate { it.packageName to it.versionCode } }
-    val backedUp = req.packages.count { pkg -> statuses[pkg]?.let { it.latest.versionCode == versions[pkg] } ?: false }
+    val backedUp = req.packages.count { pkg -> statuses[pkg]?.places?.get(place)?.let { it.versionCode == versions[pkg] } ?: false }
 
     // A single app starts with everything it has; a batch starts with the defaults in Settings.
     val single = app != null
@@ -88,7 +94,7 @@ internal fun BackupSheetContent(
     var obb by remember(req.packages) { mutableStateOf(single || s.backupObb) }
     var perms by remember(req.packages) { mutableStateOf(single || s.backupPermissions) }
     var more by remember(req.packages) { mutableStateOf(false) }
-    var existing by remember(req.packages) {
+    var existing by remember(req.packages, place) {
         // Skipping would leave nothing to do when every app here is already backed up.
         mutableStateOf(if (single || backedUp == req.packages.size) ExistingBackup.KEEP_BOTH else ExistingBackup.SKIP)
     }
@@ -111,6 +117,7 @@ internal fun BackupSheetContent(
         permissions = perms,
         // Nothing to skip for a single app: the user asked for this one.
         existing = if (single && backedUp == 0) ExistingBackup.KEEP_BOTH else existing,
+        place = place,
     )
 
     Column(
@@ -121,11 +128,19 @@ internal fun BackupSheetContent(
             style = MaterialTheme.typography.headlineSmall,
             modifier = Modifier.semantics { heading() },
         )
-        Note(
-            "Goes to ${placeInSentence(s)}" +
-                if (s.encryption) ". App data is locked with your password." else ".",
-            Modifier.padding(top = 4.dp, bottom = 12.dp),
-        )
+        SectionLabel("Where to save it")
+        listOf(StorageType.TELESTORE, StorageType.LOCAL, StorageType.WEBDAV).forEach { p ->
+            val ready = s.isConfigured(p)
+            RadioRow(
+                placeTitle(p),
+                if (!ready) "Not set up yet. Tap to set it up" else if (p == StorageType.LOCAL) folderName(s)?.let { "Folder: $it" } else null,
+                selected = p == place, horizontal = 0,
+            ) {
+                wanted = p
+                if (!ready) setUp.open(p)
+            }
+        }
+        SectionLabel("What to save")
         SwitchRow("App", "So it can be installed again" + size(sizes?.apk), apk, horizontal = 0) { apk = it }
         SwitchRow("App data", if (dataOk) "Logins, settings and history" + size(sizes?.data) else "Needs root", data && dataOk, dataOk, 0) { data = it }
         SwitchRow(
@@ -153,7 +168,7 @@ internal fun BackupSheetContent(
                 obb && obbOk, obbOk, 0,
             ) { obb = it }
             if (!single || backedUp > 0) {
-                SectionLabel(if (single) "This version is already backed up" else "If an app is already backed up")
+                SectionLabel(if (single) "This version is already on ${placeInSentence(place)}" else "If an app is already on ${placeInSentence(place)}")
                 if (!single) RadioRow("Skip it", null, existing == ExistingBackup.SKIP, 0) { existing = ExistingBackup.SKIP }
                 RadioRow("Keep both backups", null, existing == ExistingBackup.KEEP_BOTH, 0) { existing = ExistingBackup.KEEP_BOTH }
                 RadioRow(
@@ -164,8 +179,9 @@ internal fun BackupSheetContent(
         }
         val skipping = !single && backedUp > 0 && existing == ExistingBackup.SKIP
         Note(
-            (if (skipping) "${countApps(backedUp)} already backed up will be skipped. " else "") +
-                if (s.keepBackups == 1) "Only the newest backup of each app is kept." else "The newest ${s.keepBackups} backups of each app are kept.",
+            (if (skipping) "${countApps(backedUp)} already on ${placeInSentence(place)} will be skipped. " else "") +
+                (if (s.keepBackups == 1) "Only the newest backup of each app is kept there." else "The newest ${s.keepBackups} backups of each app are kept there.") +
+                if (s.encryption) " App data is locked with your password." else "",
             Modifier.padding(vertical = 12.dp),
         )
         MainButton("Start backup", enabled = choice.hasContent && !measuring) { onStart(choice) }

@@ -8,6 +8,7 @@ import com.tribackup.app.settings.AppSettings
 import com.tribackup.app.shell.Capability
 import com.tribackup.app.shell.PrivilegeMode
 import com.tribackup.app.shell.PrivilegedShell
+import com.tribackup.app.shell.ShellException
 import com.tribackup.app.shell.q
 import com.tribackup.app.storage.BackupStorage
 import kotlinx.coroutines.Dispatchers
@@ -52,7 +53,7 @@ class BackupEngine(
     val mode: PrivilegeMode = shell?.mode ?: PrivilegeMode.NORMAL
 
     private val userId = currentUserId
-    private val catalog = BackupCatalog(storage)
+    private val catalog = BackupCatalog(storage, settings.storageType)
 
     private data class PartSpec(val type: PartType, val dir: String, val skip: Set<String>)
 
@@ -258,8 +259,11 @@ class BackupEngine(
         try {
             unpack(sh, meta, "$dir/${part.file}", unpackTo)
         } catch (e: Throwable) {
+            // Without root the shell can't date a folder that the app itself has made already.
+            // By then everything is unpacked, so that alone is no reason to fail.
+            val harmless = !isInternal && e is ShellException && onlyTimesFailed(e.output)
             if (isInternal) withContext(NonCancellable) { sh.exec("rm -rf ${q(unpackTo)}") }
-            throw e
+            if (!harmless) throw e
         }
         if (isInternal) swapIn(sh, target)
 

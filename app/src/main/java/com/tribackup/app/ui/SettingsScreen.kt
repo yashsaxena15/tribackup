@@ -88,7 +88,7 @@ internal fun SettingsList(s: AppSettings, mode: PrivilegeMode, onOpen: (Settings
         )
         SectionLabel("Your backups")
         GroupCard {
-            row(SettingsPage.PLACE, if (s.storageConfigured) placeName(s) else "Not chosen yet", AppIcons.Send)
+            row(SettingsPage.PLACE, if (s.storageConfigured) placeName(s) else "Not chosen yet", placeIcon(s.storageType))
             RowDivider()
             row(SettingsPage.CONTENT, saved, AppIcons.Box)
             RowDivider()
@@ -131,46 +131,50 @@ internal fun SettingsPageScreen(vm: MainViewModel, page: SettingsPage, onBack: (
 }
 
 /** The folder picker, server form and Telegram sign-in, shared by the setup and the settings page. */
-internal class PlaceActions(val folder: () -> Unit, val server: () -> Unit, val telegram: () -> Unit)
+internal class PlaceActions(val folder: () -> Unit, val server: () -> Unit, val telegram: () -> Unit) {
+    fun open(place: StorageType) = when (place) {
+        StorageType.LOCAL -> folder()
+        StorageType.WEBDAV -> server()
+        StorageType.TELESTORE -> telegram()
+    }
+}
 
 @Composable
-internal fun rememberPlaceActions(vm: MainViewModel, s: AppSettings): PlaceActions {
+internal fun rememberPlaceActions(vm: MainViewModel, s: AppSettings, makeUsual: Boolean): PlaceActions {
     var showWebDav by remember { mutableStateOf(false) }
     var showTeleStore by remember { mutableStateOf(false) }
     val pickFolder = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
-        uri?.let(vm::setLocalFolder)
+        uri?.let { vm.setLocalFolder(it, makeUsual) }
     }
     if (showWebDav) WebDavDialog(s.webdavUrl, s.webdavUser, onDismiss = { showWebDav = false }) { url, user, pw ->
         showWebDav = false
-        vm.setWebDav(url, user, pw)
+        vm.setWebDav(url, user, pw, makeUsual)
     }
-    if (showTeleStore) TeleStoreScreen(vm, onClose = { showTeleStore = false })
+    if (showTeleStore) TeleStoreScreen(vm, makeUsual, onClose = { showTeleStore = false })
     return PlaceActions({ pickFolder.launch(null) }, { showWebDav = true }, { showTeleStore = true })
 }
 
 @Composable
 private fun PlacePage(vm: MainViewModel, s: AppSettings, onBack: () -> Unit) {
-    val open = rememberPlaceActions(vm, s)
+    val open = rememberPlaceActions(vm, s, makeUsual = true)
     PlacePageContent(s, open, onBack, vm::testStorage, vm::update)
 }
 
 @Composable
 internal fun PlacePageContent(s: AppSettings, open: PlaceActions, onBack: () -> Unit, onTest: () -> Unit, change: Change) {
     Page(SettingsPage.PLACE.title, onBack) {
+        SectionLabel("Usual place for new backups")
         GroupCard {
-            RadioRow("Telegram", "Your own account, through your TeleStore server", s.storageType == StorageType.TELESTORE) {
-                change { it.copy(storageType = StorageType.TELESTORE) }
-                if (s.telestoreTokenSealed == null) open.telegram()
-            }
-            RowDivider()
-            RadioRow("A folder on this phone", "Also an SD card or USB drive. Lost if the phone is lost", s.storageType == StorageType.LOCAL) {
-                change { it.copy(storageType = StorageType.LOCAL) }
-                if (s.localTreeUri == null) open.folder()
-            }
-            RowDivider()
-            RadioRow("My own server", "Nextcloud, NAS or any WebDAV server", s.storageType == StorageType.WEBDAV) {
-                change { it.copy(storageType = StorageType.WEBDAV) }
-                if (s.webdavUrl.isBlank()) open.server()
+            listOf(
+                StorageType.TELESTORE to "Your own account, through your TeleStore server",
+                StorageType.LOCAL to "A folder, SD card or USB drive. Lost if the phone is lost",
+                StorageType.WEBDAV to "Nextcloud, NAS or any WebDAV server",
+            ).forEachIndexed { i, (p, note) ->
+                if (i > 0) RowDivider()
+                RadioRow(placeTitle(p), note, s.storageType == p) {
+                    // Setting it up makes it the usual place; leaving that halfway changes nothing.
+                    if (s.isConfigured(p)) change { it.copy(storageType = p) } else open.open(p)
+                }
             }
         }
         GroupCard {
@@ -188,7 +192,7 @@ internal fun PlacePageContent(s: AppSettings, open: PlaceActions, onBack: () -> 
                 NavRow("Test it", "Saves a small file and deletes it again", showArrow = false, onClick = onTest)
             }
         }
-        Note("Backups you already made stay where they are when you change this.", Modifier.padding(horizontal = 4.dp))
+        Note("Automatic backups go here. When you start a backup yourself, you can pick another place. The app shows your backups from every place you set up.", Modifier.padding(horizontal = 4.dp))
     }
 }
 
@@ -219,7 +223,7 @@ internal fun SchedulePage(s: AppSettings, onBack: () -> Unit, change: Change) {
     var pick by remember { mutableStateOf(false) }
     Page(SettingsPage.SCHEDULE.title, onBack) {
         GroupCard {
-            SwitchRow("Back up automatically", "All your apps, in the background", s.scheduleEnabled) { v -> change { it.copy(scheduleEnabled = v) } }
+            SwitchRow("Back up automatically", if (s.storageConfigured) "All your apps, to ${placeInSentence(s.storageType)}" else "All your apps, in the background", s.scheduleEnabled) { v -> change { it.copy(scheduleEnabled = v) } }
         }
         if (s.scheduleEnabled) {
             if (!s.storageConfigured) Note("Choose where backups go first.", Modifier.padding(horizontal = 4.dp), LocalStatusColors.current.updated)

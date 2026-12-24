@@ -1,5 +1,6 @@
 package com.tribackup.app.backup
 
+import com.tribackup.app.settings.StorageType
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 
@@ -33,7 +34,7 @@ data class BackupMeta(
     val sizeBytes: Long = 0,
 )
 
-data class BackupRef(val id: String, val meta: BackupMeta)
+data class BackupRef(val id: String, val meta: BackupMeta, val place: StorageType)
 
 data class AppEntry(
     val packageName: String,

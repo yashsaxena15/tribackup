@@ -120,11 +120,11 @@ internal fun HomeContent(
 
         if (!progress.running) GroupCard(
             // "Choose apps myself" has space of its own below it.
-            padding = PaddingValues(start = 20.dp, end = 20.dp, top = 20.dp, bottom = if (s.storageConfigured && apps.isNotEmpty()) 8.dp else 20.dp),
+            padding = PaddingValues(start = 20.dp, end = 20.dp, top = 20.dp, bottom = if (s.configuredPlaces.isNotEmpty() && apps.isNotEmpty()) 8.dp else 20.dp),
             spacing = Arrangement.spacedBy(16.dp),
         ) {
             when {
-                !s.storageConfigured -> {
+                s.configuredPlaces.isEmpty() -> {
                     HeroText("Choose where backups go", "Telegram, a folder on this phone, or your own server.")
                     MainButton("Choose a place") { onOpen(SettingsPage.PLACE) }
                 }
@@ -151,19 +151,14 @@ internal fun HomeContent(
 
         val warn = LocalStatusColors.current.updated
         GroupCard {
-            if (s.storageConfigured) {
+            if (s.configuredPlaces.isNotEmpty()) {
                 val last = statuses.values.maxOfOrNull { it.latest.timestamp }
-                val icon = when (s.storageType) {
-                    StorageType.LOCAL -> AppIcons.Folder
-                    StorageType.WEBDAV -> AppIcons.Cloud
-                    StorageType.TELESTORE -> AppIcons.Send
-                }
                 val note = when {
                     last != null -> "Last backup ${timeAgo(last)}"
                     checking -> "Checking your backups…"
                     else -> "No backups yet"
                 }
-                NavRow(if (s.storageType == StorageType.LOCAL) "Saved to a folder" else "Saved to ${placeName(s)}", note, icon) { onOpen(SettingsPage.PLACE) }
+                NavRow(if (s.storageConfigured) "New backups go to ${placeInSentence(s.storageType)}" else "Choose where new backups go", note, placeIcon(s.storageType)) { onOpen(SettingsPage.PLACE) }
                 RowDivider()
             }
             NavRow(
@@ -249,8 +244,26 @@ private fun Legend(color: Color, text: String) {
     }
 }
 
-internal fun placeInSentence(s: AppSettings): String = when (s.storageType) {
-    StorageType.LOCAL -> folderName(s)?.let { "the folder $it" } ?: "this phone"
+internal fun placeTitle(place: StorageType): String = when (place) {
+    StorageType.LOCAL -> "This phone"
+    StorageType.WEBDAV -> "My server"
+    StorageType.TELESTORE -> "Telegram"
+}
+
+/** Fits after "to" and "on". */
+internal fun placeInSentence(place: StorageType): String = when (place) {
+    StorageType.LOCAL -> "this phone"
     StorageType.WEBDAV -> "your server"
     StorageType.TELESTORE -> "Telegram"
+}
+
+internal fun placesInSentence(places: Collection<StorageType>): String {
+    val names = places.sorted().map(::placeInSentence)
+    return if (names.size < 2) names.joinToString() else names.dropLast(1).joinToString(", ") + " and " + names.last()
+}
+
+internal fun placeIcon(place: StorageType) = when (place) {
+    StorageType.LOCAL -> AppIcons.Folder
+    StorageType.WEBDAV -> AppIcons.Cloud
+    StorageType.TELESTORE -> AppIcons.Send
 }

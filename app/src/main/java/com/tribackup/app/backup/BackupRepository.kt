@@ -4,6 +4,7 @@ import android.content.Context
 import com.tribackup.app.settings.AppSettings
 import com.tribackup.app.settings.SecretStore
 import com.tribackup.app.settings.SettingsRepository
+import com.tribackup.app.settings.StorageType
 import com.tribackup.app.shell.ShellManager
 import com.tribackup.app.storage.StorageFactory
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -24,6 +25,8 @@ object Operations {
         val total: Int = 0,
         val item: String = "",
         val packageName: String = "",
+        /** Where the backup goes, or the restore comes from. */
+        val place: StorageType? = null,
         val step: String = "",
         val errors: List<String> = emptyList(),
         val summary: String? = null,
@@ -48,9 +51,13 @@ object Operations {
 class BackupRepository(private val context: Context) {
     val settings = SettingsRepository(context)
 
-    /** The backups in the chosen storage, or null if no location is set. */
-    suspend fun catalog(): BackupCatalog? =
-        StorageFactory.create(context, settings.current())?.let(::BackupCatalog)
+    /** The backups in every place that is set up, not only the one new backups go to. */
+    suspend fun catalogs(): Map<StorageType, BackupCatalog> {
+        val s = settings.current()
+        return s.configuredPlaces.mapNotNull { place ->
+            StorageFactory.create(context, s.copy(storageType = place))?.let { place to BackupCatalog(it, place) }
+        }.toMap()
+    }
 
     /** Builds an engine from current settings, the active mode and the chosen storage. */
     suspend fun engine(interactive: Boolean = false, s: AppSettings? = null): BackupEngine {

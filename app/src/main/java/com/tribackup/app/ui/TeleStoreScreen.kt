@@ -56,7 +56,7 @@ import kotlinx.coroutines.launch
  * to that channel, and show in TeleStore under Home › TriBackup.
  */
 @Composable
-fun TeleStoreScreen(vm: MainViewModel, onClose: () -> Unit) {
+fun TeleStoreScreen(vm: MainViewModel, makeUsual: Boolean, onClose: () -> Unit) {
     val s by vm.settings.collectAsStateWithLifecycle()
     val tg by vm.telegram.state.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
@@ -113,7 +113,7 @@ fun TeleStoreScreen(vm: MainViewModel, onClose: () -> Unit) {
                 item {
                     Panel("1. TeleStore") {
                         if (!signedIn) TeleStoreSignIn(s.telestoreUrl, s.telestoreUser, busy) { server, user, pw ->
-                            step { vm.signInTeleStore(server, user, pw) }
+                            step { vm.signInTeleStore(server, user, pw, makeUsual) }
                         } else {
                             Text("Signed in as ${s.telestoreUser} on ${s.telestoreUrl}", style = MaterialTheme.typography.bodyMedium)
                             missing?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium) }

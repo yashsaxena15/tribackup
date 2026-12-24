@@ -55,7 +55,7 @@ class DirectShizukuShell : PrivilegedShell {
         val err = ProcessUtil.Drain(stderr(p))
         return CloseHookOutputStream(stdin(p)) {
             val code = p.waitFor()
-            if (code != 0) throw IOException("`$cmd` failed ($code): ${err.text().ifBlank { out.text() }.trim()}")
+            if (code != 0) throw ShellException(cmd, "$code", err.text().ifBlank { out.text() }.trim())
         }
     }
 }

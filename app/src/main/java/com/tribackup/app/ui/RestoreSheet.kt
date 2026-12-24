@@ -70,7 +70,7 @@ internal fun RestoreSheetContent(ref: BackupRef, mode: PrivilegeMode, restorePer
         Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp).padding(bottom = 24.dp),
     ) {
         Text("Restore ${m.label}", style = MaterialTheme.typography.headlineSmall, modifier = Modifier.semantics { heading() })
-        Note("From ${formatTime(ctx, m.timestamp)}, version ${m.versionName ?: m.versionCode}", Modifier.padding(top = 4.dp, bottom = 12.dp))
+        Note("From ${placeInSentence(ref.place)}, ${formatTime(ctx, m.timestamp)}, version ${m.versionName ?: m.versionCode}", Modifier.padding(top = 4.dp, bottom = 12.dp))
         // Only what this backup has is worth a switch.
         if (m.apks.isNotEmpty()) SwitchRow("App", "Installs this version", apk, horizontal = 0) { apk = it }
         if (hasData) SwitchRow("App data", if (dataOk) "Replaces the app's current logins and settings" else "Needs root on this phone", data, dataOk, 0) { data = it }

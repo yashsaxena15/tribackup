@@ -8,6 +8,7 @@ import com.tribackup.app.settings.AppSettings
 import com.tribackup.app.shell.Capability
 import com.tribackup.app.shell.PrivilegeMode
 import com.tribackup.app.shell.PrivilegedShell
+import com.tribackup.app.shell.ShellException
 import com.tribackup.app.shell.q
 import com.tribackup.app.storage.BackupStorage
 import kotlinx.coroutines.Dispatchers
@@ -52,7 +53,7 @@ class BackupEngine(
     val mode: PrivilegeMode = shell?.mode ?: PrivilegeMode.NORMAL
 
     private val userId = currentUserId
-    private val catalog = BackupCatalog(storage)
+    private val catalog = BackupCatalog(storage, settings.storageType)
 
     private data class PartSpec(val type: PartType, val dir: String, val skip: Set<String>)
 
@@ -155,6 +156,7 @@ class BackupEngine(
             versionCode = app.versionCode,
             timestamp = System.currentTimeMillis(),
             mode = mode.name,
+            tag = settings.phoneTag,
             apks = apkNames,
             parts = parts,
             permissions = if (settings.backupPermissions) AppScanner.grantedRuntimePermissions(context, pkg) else emptyList(),
@@ -167,11 +169,42 @@ class BackupEngine(
         return meta
     }
 
-    /** Deletes older backups of the same version, but only those with nothing [new] lacks. */
+    /** Saves call logs, Wi-Fi networks or wallpapers. [files] are their contents by name. */
+    suspend fun savePhoneData(kind: PhoneData, files: Map<String, ByteArray>, note: String) = withContext(Dispatchers.IO) {
+        val dir = Layout.backupDir(kind.id, SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date()))
+        try {
+            var total = 0L
+            for ((name, bytes) in files) storage.writeFile("$dir/$name") { raw ->
+                val counter = CountingOutputStream(raw)
+                (crypto?.encrypt(counter) ?: counter).use { it.write(bytes) }
+                total += counter.count
+            }
+            val meta = BackupMeta(
+                packageName = kind.id, label = kind.title, versionCode = 0, timestamp = System.currentTimeMillis(),
+                mode = mode.name, tag = settings.phoneTag, encrypted = crypto != null, sizeBytes = total,
+                files = files.keys.toList(), note = note,
+            )
+            storage.writeFile("$dir/meta.json") { it.write(BackupJson.encodeToString(BackupMeta.serializer(), meta).toByteArray()) }
+        } catch (e: Throwable) {
+            withContext(NonCancellable) { runCatching { storage.deleteRecursive(dir) } }
+            throw e
+        }
+        prune(kind.id)
+    }
+
+    suspend fun readPhoneData(ref: BackupRef, name: String): ByteArray = withContext(Dispatchers.IO) {
+        storage.readFile("${Layout.backupDir(ref.meta.packageName, ref.id)}/$name") { raw ->
+            val input = if (!ref.meta.encrypted) raw
+            else BackupCrypto.decrypt(raw, password ?: throw IOException("Backup is locked; set its password in Settings"))
+            input.readBytes()
+        }
+    }
+
+    /** Deletes this phone's older backups of the same version, but only those with nothing [new] lacks. */
     private suspend fun deleteReplacedBy(newId: String, new: BackupMeta) {
         val newParts = new.parts.map { it.type }.toSet()
         catalog.list(new.packageName).filter { (id, old) ->
-            id != newId && old.versionCode == new.versionCode &&
+            id != newId && old.tag == new.tag && old.versionCode == new.versionCode &&
                 (old.apks.isEmpty() || new.apks.isNotEmpty()) &&
                 old.parts.all { it.type in newParts } &&
                 (old.permissions.isEmpty() || settings.backupPermissions)
@@ -179,18 +212,17 @@ class BackupEngine(
     }
 
     /**
-     * Deletes the oldest backups beyond the "keep" setting. Folders without meta.json are backups
-     * that never finished: they must not count, or they would push out good ones.
+     * Deletes this phone's oldest backups beyond the "keep" setting. Backups that never finished must
+     * not count, or they would push out good ones. Other phones may use the same place, so backups
+     * with another tag, or with none, are left alone.
      */
     suspend fun prune(pkg: String) {
-        val finished = storage.listDirs(Layout.appDir(pkg)).sortedDescending()
-            .filter { storage.exists("${Layout.backupDir(pkg, it)}/meta.json") }
-        finished.drop(settings.keepBackups.coerceAtLeast(1)).forEach {
-            storage.deleteRecursive(Layout.backupDir(pkg, it))
-        }
+        catalog.list(pkg).filter { it.meta.tag == settings.phoneTag }
+            .drop(settings.keepBackups.coerceAtLeast(1)).forEach { catalog.delete(it) }
     }
 
-    suspend fun listBackups(pkg: String): List<BackupRef> = catalog.list(pkg)
+    /** The backups this phone may have made, newest first. */
+    suspend fun listBackups(pkg: String): List<BackupRef> = catalog.list(pkg).filter { it.meta.mayBeFrom(settings.phoneTag) }
 
     suspend fun restore(ref: BackupRef, opts: RestoreOptions, onStep: (String) -> Unit = {}) = withContext(Dispatchers.IO) {
         val meta = ref.meta
@@ -258,8 +290,11 @@ class BackupEngine(
         try {
             unpack(sh, meta, "$dir/${part.file}", unpackTo)
         } catch (e: Throwable) {
+            // Without root the shell can't date a folder that the app itself has made already.
+            // By then everything is unpacked, so that alone is no reason to fail.
+            val harmless = !isInternal && e is ShellException && onlyTimesFailed(e.output)
             if (isInternal) withContext(NonCancellable) { sh.exec("rm -rf ${q(unpackTo)}") }
-            throw e
+            if (!harmless) throw e
         }
         if (isInternal) swapIn(sh, target)
 

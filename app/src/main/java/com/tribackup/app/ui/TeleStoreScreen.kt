@@ -15,7 +15,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Button
-import androidx.compose.material3.Card
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
@@ -57,7 +56,7 @@ import kotlinx.coroutines.launch
  * to that channel, and show in TeleStore under Home › TriBackup.
  */
 @Composable
-fun TeleStoreScreen(vm: MainViewModel, onClose: () -> Unit) {
+fun TeleStoreScreen(vm: MainViewModel, makeUsual: Boolean, onClose: () -> Unit) {
     val s by vm.settings.collectAsStateWithLifecycle()
     val tg by vm.telegram.state.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
@@ -97,7 +96,7 @@ fun TeleStoreScreen(vm: MainViewModel, onClose: () -> Unit) {
             LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 item {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("TeleStore account", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
+                        Text("Telegram sign-in", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
                         TextButton(onClick = onClose) { Text("Done") }
                     }
                 }
@@ -114,7 +113,7 @@ fun TeleStoreScreen(vm: MainViewModel, onClose: () -> Unit) {
                 item {
                     Panel("1. TeleStore") {
                         if (!signedIn) TeleStoreSignIn(s.telestoreUrl, s.telestoreUser, busy) { server, user, pw ->
-                            step { vm.signInTeleStore(server, user, pw) }
+                            step { vm.signInTeleStore(server, user, pw, makeUsual) }
                         } else {
                             Text("Signed in as ${s.telestoreUser} on ${s.telestoreUrl}", style = MaterialTheme.typography.bodyMedium)
                             missing?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium) }
@@ -209,11 +208,9 @@ private fun TeleStoreSignIn(server0: String, user0: String, busy: Boolean, onSig
 
 @Composable
 private fun Panel(title: String, content: @Composable () -> Unit) {
-    Card(Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text(title, style = MaterialTheme.typography.titleMedium)
-            content()
-        }
+    GroupCard(padding = PaddingValues(16.dp), spacing = Arrangement.spacedBy(10.dp)) {
+        Text(title, style = MaterialTheme.typography.titleMedium)
+        content()
     }
 }
 

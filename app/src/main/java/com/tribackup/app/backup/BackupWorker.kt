@@ -56,6 +56,7 @@ class BackupWorker(context: Context, params: WorkerParameters) : CoroutineWorker
         // A stopped app gets no messages until it's opened again, and a stopped VPN cuts the connection.
         // Nobody is there to reopen them after a scheduled backup, so it leaves apps running.
         val s = if (scheduled) saved.copy(stopAppBeforeBackup = false) else choice?.applyTo(saved) ?: saved
+        Operations.update { it.copy(place = s.storageType) }
         val engine = try {
             repo.engine(interactive = false, s = s)
         } catch (e: Exception) {
@@ -70,12 +71,17 @@ class BackupWorker(context: Context, params: WorkerParameters) : CoroutineWorker
         }
 
         val errors = mutableListOf<String>()
+        val results = mutableListOf<Operations.AppResult>()
+        fun record(app: AppEntry, outcome: Operations.Outcome, note: String? = null) {
+            results += Operations.AppResult(app.packageName, app.label, outcome, note)
+            Operations.update { it.copy(results = results.toList()) }
+        }
         var done = 0
         var skipped = 0
         var notified = 0L
         for ((i, app) in apps.withIndex()) {
             if (isStopped) break
-            Operations.update { it.copy(current = i + 1, total = apps.size, item = app.label, step = "") }
+            Operations.update { it.copy(current = i + 1, total = apps.size, item = app.label, packageName = app.packageName, step = "") }
             // Android drops notifications that come too fast, and then the result at the end is lost too.
             val now = SystemClock.elapsedRealtime()
             if (now - notified >= 1_000) {
@@ -85,21 +91,25 @@ class BackupWorker(context: Context, params: WorkerParameters) : CoroutineWorker
             try {
                 if (scheduled && s.scheduleSkipUnchanged && isUnchanged(engine, app)) {
                     skipped++
+                    record(app, Operations.Outcome.SKIPPED)
                     continue
                 }
                 if (choice?.existing == ExistingBackup.SKIP && hasThisVersion(engine, app)) {
                     skipped++
+                    record(app, Operations.Outcome.SKIPPED)
                     continue
                 }
                 val replace = choice?.existing == ExistingBackup.REPLACE
                 engine.backup(app, replaceSameVersion = replace) { step -> Operations.update { it.copy(step = step) } }
                 done++
+                record(app, Operations.Outcome.DONE)
             } catch (e: CancellationException) {
-                finish("Backup cancelled. Backed up $done of ${apps.size} apps", errors)
+                finish("Backup cancelled. Backed up $done of ${apps.size} apps", errors, results)
                 throw e
             } catch (e: Exception) {
                 errors += "${app.label}: ${e.message}"
                 Operations.update { it.copy(errors = errors.toList()) }
+                record(app, Operations.Outcome.FAILED, e.message)
             }
         }
         val summary = buildString {
@@ -108,7 +118,7 @@ class BackupWorker(context: Context, params: WorkerParameters) : CoroutineWorker
             if (skipped > 0) append(", $skipped already backed up")
             if (errors.isNotEmpty()) append(", ${errors.size} failed")
         }
-        finish(summary, errors)
+        finish(summary, errors, results)
         return Result.success()
     }
 
@@ -131,11 +141,12 @@ class BackupWorker(context: Context, params: WorkerParameters) : CoroutineWorker
             obb = inputData.getBoolean(KEY_OBB, false),
             permissions = inputData.getBoolean(KEY_PERMISSIONS, false),
             existing = ExistingBackup.valueOf(existing),
+            place = StorageType.valueOf(inputData.getString(KEY_PLACE) ?: return null),
         )
     }
 
-    private fun finish(summary: String, errors: List<String>) {
-        Operations.set(Operations.Progress(running = false, summary = summary, errors = errors))
+    private fun finish(summary: String, errors: List<String>, results: List<Operations.AppResult> = emptyList()) {
+        Operations.set(Operations.Progress(running = false, summary = summary, errors = errors, results = results.toList(), place = Operations.state.value.place))
         val nm = applicationContext.getSystemService(NotificationManager::class.java)
         val n = NotificationCompat.Builder(applicationContext, App.CHANNEL_RESULT)
             .setSmallIcon(R.drawable.ic_stat_backup)
@@ -154,6 +165,7 @@ class BackupWorker(context: Context, params: WorkerParameters) : CoroutineWorker
         private const val KEY_OBB = "obb"
         private const val KEY_PERMISSIONS = "permissions"
         private const val KEY_EXISTING = "existing"
+        private const val KEY_PLACE = "place"
         private const val NOTIF_PROGRESS = 1
         private const val NOTIF_RESULT = 2
         private const val WORK_PERIODIC = "scheduled_backup"
@@ -173,6 +185,7 @@ class BackupWorker(context: Context, params: WorkerParameters) : CoroutineWorker
                         KEY_EXT_DATA to choice.externalData,
                         KEY_OBB to choice.obb,
                         KEY_PERMISSIONS to choice.permissions,
+                        KEY_PLACE to choice.place.name,
                         KEY_EXISTING to choice.existing.name,
                     )
                 )

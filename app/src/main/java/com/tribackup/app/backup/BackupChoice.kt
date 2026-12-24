@@ -1,6 +1,7 @@
 package com.tribackup.app.backup
 
 import com.tribackup.app.settings.AppSettings
+import com.tribackup.app.settings.StorageType
 import com.tribackup.app.shell.PrivilegeMode
 import com.tribackup.app.shell.PrivilegedShell
 import com.tribackup.app.shell.q
@@ -17,6 +18,8 @@ data class BackupChoice(
     val obb: Boolean,
     val permissions: Boolean,
     val existing: ExistingBackup,
+    /** Where this backup goes. */
+    val place: StorageType,
 ) {
     val hasContent get() = apk || data || externalData || obb
 
@@ -26,6 +29,7 @@ data class BackupChoice(
         backupExtData = externalData,
         backupObb = obb,
         backupPermissions = permissions,
+        storageType = place,
     )
 }
 
@@ -53,6 +57,12 @@ internal fun listEntries(sh: PrivilegedShell, dir: String, skip: Set<String>): L
     val r = sh.exec("ls -A ${q(dir)}")
     if (!r.ok) return null
     return r.out.lines().map { it.trim() }.filter { it.isNotEmpty() && it !in skip }
+}
+
+/** Whether all that tar complains about is that it couldn't set the time of something it unpacked. */
+internal fun onlyTimesFailed(tarOutput: String): Boolean {
+    val lines = tarOutput.lines().map { it.trim() }.filter { it.isNotEmpty() && it != "tar: had errors" }
+    return lines.isNotEmpty() && lines.all { it.startsWith("tar: settime ") }
 }
 
 /** Measures the parts of [app]. Blocks; call from Dispatchers.IO. */

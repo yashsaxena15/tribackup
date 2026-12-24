@@ -2,10 +2,12 @@ package com.tribackup.app.ui
 
 import android.content.Context
 import android.util.LruCache
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.background
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -13,27 +15,29 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Search
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Checkbox
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.TextField
+import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -43,40 +47,57 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.graphics.drawable.toBitmap
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.tribackup.app.backup.AppEntry
+import com.tribackup.app.backup.BackupMeta
 import com.tribackup.app.backup.BackupStatus
+import com.tribackup.app.settings.StorageType
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlin.math.abs
 
 private object IconCache {
     private val cache = LruCache<String, ImageBitmap>(400)
     fun get(pkg: String): ImageBitmap? = cache.get(pkg)
     fun load(ctx: Context, pkg: String): ImageBitmap? = runCatching {
-        ctx.packageManager.getApplicationIcon(pkg).toBitmap(96, 96).asImageBitmap().also { cache.put(pkg, it) }
+        ctx.packageManager.getApplicationIcon(pkg).toBitmap(144, 144).asImageBitmap().also { cache.put(pkg, it) }
     }.getOrNull()
 }
 
+private val tileColors = listOf(0xFF8FC7A6, 0xFFF0A8A0, 0xFFF3D58A, 0xFF9DB9F5, 0xFFC9CED4, 0xFFFFC38A, 0xFFC8B4F0).map { Color(it) }
+
+/** The app's icon, or its first letter when it isn't installed. */
 @Composable
-internal fun AppIcon(pkg: String) {
+internal fun AppIcon(pkg: String, label: String, size: Int = 44) {
     val ctx = LocalContext.current
-    val bmp by produceState(IconCache.get(pkg), pkg) {
-        if (value == null) value = withContext(Dispatchers.IO) { IconCache.load(ctx, pkg) }
+    val icon by produceState(IconCache.get(pkg), pkg) {
+        value = IconCache.get(pkg) ?: withContext(Dispatchers.IO) { IconCache.load(ctx, pkg) }
     }
-    val b = bmp
-    if (b != null) Image(b, contentDescription = null, modifier = Modifier.size(40.dp))
-    else Box(Modifier.size(40.dp))
+    val bmp = icon
+    if (bmp != null) Image(bmp, contentDescription = null, modifier = Modifier.size(size.dp))
+    else Box(
+        Modifier.size(size.dp).background(tileColors[abs(pkg.hashCode() % tileColors.size)], RoundedCornerShape((size / 4).dp))
+            .clearAndSetSemantics {},
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(label.take(1).uppercase(), color = Color(0xFF10161B), fontWeight = FontWeight.Bold, fontSize = (size * 0.45f).sp)
+    }
 }
 
-private enum class AppFilter(val label: String) {
-    ALL("All"), NOT_BACKED_UP("Not backed up"), UPDATED("Updated since backup"), BACKED_UP("Backed up"),
-    NOT_INSTALLED("Only in backup"),
+internal enum class AppFilter(val label: String) {
+    ALL("All"), PENDING("Needs backup"), BACKED_UP("Backed up"), NOT_INSTALLED("Not on this phone"),
 }
 
 private enum class AppSort(val label: String) {
@@ -84,37 +105,57 @@ private enum class AppSort(val label: String) {
 }
 
 @Composable
-fun AppsScreen(vm: MainViewModel) {
+internal fun AppsScreen(vm: MainViewModel, listState: LazyListState = rememberLazyListState()) {
     val apps by vm.apps.collectAsStateWithLifecycle()
     val archived by vm.archived.collectAsStateWithLifecycle()
     val loading by vm.loadingApps.collectAsStateWithLifecycle()
     val selected by vm.selected.collectAsStateWithLifecycle()
-    val detail by vm.detail.collectAsStateWithLifecycle()
     val statuses by vm.statuses.collectAsStateWithLifecycle()
     val checking by vm.loadingStatuses.collectAsStateWithLifecycle()
-    val ctx = LocalContext.current
-    val listState = rememberLazyListState()
-    var query by rememberSaveable { mutableStateOf("") }
-    var filter by rememberSaveable { mutableStateOf(AppFilter.ALL) }
-    var sort by rememberSaveable { mutableStateOf(AppSort.NAME) }
-    var sortMenu by remember { mutableStateOf(false) }
-    val showArchived = filter == AppFilter.NOT_INSTALLED
+    AppsContent(
+        apps, archived, loading, selected, statuses, checking, listState,
+        onOpen = vm::openDetail, onToggle = vm::toggle, onSelectAll = vm::selectAll,
+        onClear = { vm.selected.value = emptySet() }, onRefresh = vm::refreshApps, onBackup = vm::requestBackup,
+    )
+}
 
-    fun matches(app: AppEntry, f: AppFilter): Boolean {
-        val latest = statuses[app.packageName]?.latest
-        return when (f) {
-            AppFilter.ALL -> true
-            AppFilter.NOT_BACKED_UP -> latest == null
-            AppFilter.UPDATED -> latest != null && latest.versionCode != app.versionCode
-            AppFilter.BACKED_UP -> latest != null
-            AppFilter.NOT_INSTALLED -> false
-        }
+@Composable
+internal fun AppsContent(
+    apps: List<AppEntry>,
+    archived: List<BackupMeta>,
+    loading: Boolean,
+    selected: Set<String>,
+    statuses: Map<String, BackupStatus>,
+    checking: Boolean,
+    listState: LazyListState,
+    onOpen: (String) -> Unit,
+    onToggle: (String) -> Unit,
+    onSelectAll: (List<String>) -> Unit,
+    onClear: () -> Unit,
+    onRefresh: () -> Unit,
+    onBackup: (Collection<String>) -> Unit,
+) {
+    var query by rememberSaveable { mutableStateOf("") }
+    var chosen by rememberSaveable { mutableStateOf(AppFilter.ALL) }
+    var sort by rememberSaveable { mutableStateOf(AppSort.NAME) }
+    // Its chip goes away with the last such backup.
+    val filter = if (chosen == AppFilter.NOT_INSTALLED && archived.isEmpty()) AppFilter.ALL else chosen
+    val showArchived = filter == AppFilter.NOT_INSTALLED
+    // "Select several" starts with nothing selected.
+    var picking by remember { mutableStateOf(false) }
+    val selecting = picking || selected.isNotEmpty()
+    fun stop() {
+        picking = false
+        onClear()
     }
 
     val filtered = remember(apps, statuses, query, filter, sort) {
-        apps.filter {
-            matches(it, filter) &&
-                (it.label.contains(query, ignoreCase = true) || it.packageName.contains(query, ignoreCase = true))
+        apps.filter { app ->
+            when (filter) {
+                AppFilter.PENDING -> health(app, statuses[app.packageName]) != BackupHealth.SAFE
+                AppFilter.BACKED_UP -> statuses[app.packageName] != null
+                else -> true
+            } && (app.label.contains(query, ignoreCase = true) || app.packageName.contains(query, ignoreCase = true))
         }.let { list ->
             when (sort) {
                 AppSort.NAME -> list // The scanner already sorts by name.
@@ -127,128 +168,140 @@ fun AppsScreen(vm: MainViewModel) {
         archived.filter { it.label.contains(query, ignoreCase = true) || it.packageName.contains(query, ignoreCase = true) }
     }
 
-    detail?.let {
-        AppDetailScreen(it, vm)
-        return
-    }
+    BackHandler(enabled = selecting, onBack = ::stop)
 
-    Box(Modifier.fillMaxSize()) {
-        Column(Modifier.fillMaxSize()) {
-            OutlinedTextField(
-                value = query,
-                onValueChange = { query = it },
-                leadingIcon = { Icon(Icons.Filled.Search, null) },
-                placeholder = { Text("Search apps") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+    Column(Modifier.fillMaxSize()) {
+        if (selecting) SelectionBar(selected.size, ::stop) { onSelectAll(filtered.map { it.packageName }) }
+        else SearchBox(query, apps.size) { query = it }
+
+        Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                AppFilter.entries.filter { it != AppFilter.NOT_INSTALLED || (archived.isNotEmpty() && !selecting) }.forEach { f ->
+                    FilterChip(selected = filter == f, onClick = { chosen = f }, label = { Text(f.label) })
+                }
+            }
+            ListMenu(
+                sort, onSort = { sort = it }, onRefresh = onRefresh,
+                onSelect = if (showArchived || selecting) null else ({ picking = true }),
             )
-            Row(
-                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                AppFilter.entries.forEach { f ->
-                    val count = if (f == AppFilter.NOT_INSTALLED) archived.size else apps.count { matches(it, f) }
-                    FilterChip(selected = filter == f, onClick = { filter = f }, label = { Text("${f.label} ($count)") })
+        }
+        if (loading || checking) LinearProgressIndicator(Modifier.fillMaxWidth().padding(horizontal = 16.dp))
+
+        LazyColumn(Modifier.weight(1f).fillMaxWidth(), state = listState, contentPadding = PaddingValues(vertical = 8.dp)) {
+            if (showArchived) items(filteredArchived, key = { it.packageName }) { m ->
+                val status = statuses[m.packageName]
+                val places = status?.allPlaces.orEmpty()
+                val note = if (status?.mine == null && m.tag != null) "Backed up from ${m.tag} ${timeAgo(m.timestamp)}" else backedUpNote(places, m.timestamp)
+                AppRow(m.packageName, m.label, note, LocalStatusColors.current.safe, places, null, { onOpen(m.packageName) }, null)
+            } else items(filtered, key = { it.packageName }) { app ->
+                val status = statuses[app.packageName]
+                val c = LocalStatusColors.current
+                val (note, color) = when (health(app, status)) {
+                    BackupHealth.SAFE -> backedUpNote(status!!.places.filterValues { it.versionCode == app.versionCode }.keys, status.mine!!.timestamp) to c.safe
+                    BackupHealth.UPDATED -> "New version since your backup" to c.updated
+                    BackupHealth.NONE -> (status?.latest?.tag?.let { "Only backed up from $it" } ?: if (checking) "Checking…" else "Not backed up") to MaterialTheme.colorScheme.onSurfaceVariant
                 }
-            }
-            Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                if (!showArchived) {
-                    TextButton(onClick = { vm.selectAll(filtered.map { it.packageName }) }) {
-                        Text(if (filtered.isNotEmpty() && selected.containsAll(filtered.map { it.packageName })) "Select none" else "Select all")
-                    }
-                }
-                Text(
-                    when {
-                        selected.isNotEmpty() -> "${selected.size} selected"
-                        checking -> "Checking backups…"
-                        else -> ""
-                    },
-                    style = MaterialTheme.typography.bodySmall,
-                    modifier = Modifier.weight(1f),
+                AppRow(
+                    app.packageName, app.label, note, color, status?.allPlaces.orEmpty(),
+                    checked = if (selecting) app.packageName in selected else null,
+                    onClick = { if (selecting) onToggle(app.packageName) else onOpen(app.packageName) },
+                    onLongClick = { onToggle(app.packageName) },
                 )
-                Box {
-                    TextButton(onClick = { sortMenu = true }) { Text("Sort: ${sort.label}") }
-                    DropdownMenu(expanded = sortMenu, onDismissRequest = { sortMenu = false }) {
-                        AppSort.entries.forEach {
-                            DropdownMenuItem(text = { Text(it.label) }, onClick = { sort = it; sortMenu = false })
-                        }
-                    }
-                }
-                IconButton(onClick = vm::refreshApps) { Icon(Icons.Filled.Refresh, "Refresh") }
             }
-            if (loading) {
-                Box(Modifier.fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
-            }
-            LazyColumn(Modifier.fillMaxSize(), state = listState, contentPadding = PaddingValues(bottom = 80.dp)) {
-                if (showArchived) {
-                    items(filteredArchived, key = { it.packageName }) { meta ->
-                        Column(
-                            Modifier.fillMaxWidth().clickable { vm.openDetail(meta.packageName) }
-                                .padding(horizontal = 16.dp, vertical = 10.dp),
-                        ) {
-                            Text(meta.label, style = MaterialTheme.typography.bodyLarge)
-                            Text(
-                                "${meta.packageName} · backed up ${formatTime(ctx, meta.timestamp)}",
-                                style = MaterialTheme.typography.bodySmall,
-                            )
-                        }
-                        HorizontalDivider()
-                    }
-                } else {
-                    items(filtered, key = { it.packageName }) { app ->
-                        AppRow(app, statuses[app.packageName], checking, app.packageName in selected, onToggle = { vm.toggle(app.packageName) }, onOpen = { vm.openDetail(app.packageName) })
-                    }
-                }
+            if (!loading && (if (showArchived) filteredArchived.isEmpty() else filtered.isEmpty())) item {
+                Note(if (query.isBlank()) "Nothing here." else "No app matches “$query”.", Modifier.padding(24.dp))
             }
         }
-        if (selected.isNotEmpty() && !showArchived) {
-            ExtendedFloatingActionButton(
-                onClick = { vm.requestBackup(selected) },
-                modifier = Modifier.align(Alignment.BottomEnd).padding(16.dp),
-            ) { Text("Back up ${selected.size}") }
-        }
+        if (selected.isNotEmpty()) Box(Modifier.padding(16.dp)) { MainButton("Back up ${countApps(selected.size)}") { onBackup(selected) } }
+    }
+}
+
+private fun backedUpNote(places: Collection<StorageType>, time: Long) =
+    "Backed up to ${placesInSentence(places)} ${timeAgo(time)}"
+
+@Composable
+private fun SearchBox(query: String, count: Int, onChange: (String) -> Unit) {
+    TextField(
+        value = query,
+        onValueChange = onChange,
+        placeholder = { Text(if (count == 0) "Search apps" else "Search ${countApps(count)}") },
+        leadingIcon = { Icon(AppIcons.Search, null) },
+        trailingIcon = if (query.isEmpty()) null else ({ IconButton(onClick = { onChange("") }) { Icon(AppIcons.Close, "Clear search") } }),
+        singleLine = true,
+        shape = CircleShape,
+        colors = TextFieldDefaults.colors(
+            focusedContainerColor = MaterialTheme.colorScheme.surfaceContainer,
+            unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainer,
+            focusedIndicatorColor = Color.Transparent,
+            unfocusedIndicatorColor = Color.Transparent,
+        ),
+        modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 8.dp),
+    )
+}
+
+@Composable
+private fun SelectionBar(count: Int, onClear: () -> Unit, onSelectAll: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = 80.dp).padding(start = 8.dp, end = 12.dp, top = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        IconButton(onClick = onClear) { Icon(AppIcons.Close, "Stop selecting") }
+        Text("$count selected", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f).padding(start = 4.dp))
+        TextButton(onClick = onSelectAll) { Text("All / none") }
     }
 }
 
 @Composable
-private fun AppRow(
-    app: AppEntry,
-    status: BackupStatus?,
-    checking: Boolean,
-    checked: Boolean,
-    onToggle: () -> Unit,
-    onOpen: () -> Unit,
-) {
-    val ctx = LocalContext.current
-    Row(
-        Modifier.fillMaxWidth().clickable(onClick = onOpen).padding(horizontal = 12.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        AppIcon(app.packageName)
-        Column(Modifier.weight(1f)) {
-            Text(app.label, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(
-                "${app.packageName} · ${app.versionName ?: app.versionCode}" + if (app.isSystem) " · system" else "",
-                style = MaterialTheme.typography.bodySmall,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            val latest = status?.latest
-            Text(
-                when {
-                    latest == null -> if (checking) "Checking…" else "Not backed up"
-                    latest.versionCode != app.versionCode -> "Updated since backup of ${formatTime(ctx, latest.timestamp)}"
-                    else -> "Backed up ${formatTime(ctx, latest.timestamp)}" + if (status.count > 1) " · ${status.count} backups" else ""
-                },
-                style = MaterialTheme.typography.bodySmall,
-                color = when {
-                    latest == null -> MaterialTheme.colorScheme.outline
-                    latest.versionCode != app.versionCode -> MaterialTheme.colorScheme.tertiary
-                    else -> MaterialTheme.colorScheme.primary
-                },
-            )
+private fun ListMenu(sort: AppSort, onSort: (AppSort) -> Unit, onRefresh: () -> Unit, onSelect: (() -> Unit)?) {
+    var open by remember { mutableStateOf(false) }
+    Box {
+        IconButton(onClick = { open = true }) { Icon(AppIcons.Sort, "Sort and select") }
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            AppSort.entries.forEach {
+                DropdownMenuItem(
+                    text = { Text("Sort by ${it.label.lowercase()}") },
+                    onClick = { open = false; onSort(it) },
+                    trailingIcon = if (it == sort) ({ Icon(AppIcons.Check, "Selected") }) else null,
+                )
+            }
+            HorizontalDivider()
+            if (onSelect != null) DropdownMenuItem(text = { Text("Select several") }, onClick = { open = false; onSelect() })
+            DropdownMenuItem(text = { Text("Refresh") }, onClick = { open = false; onRefresh() })
         }
-        Checkbox(checked = checked, onCheckedChange = { onToggle() })
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun AppRow(
+    pkg: String,
+    label: String,
+    note: String,
+    noteColor: Color,
+    places: Set<StorageType>,
+    checked: Boolean?,
+    onClick: () -> Unit,
+    onLongClick: (() -> Unit)?,
+) {
+    Row(
+        Modifier.fillMaxWidth()
+            .combinedClickable(onLongClickLabel = if (onLongClick != null) "Select" else null, onLongClick = onLongClick, onClick = onClick)
+            .semantics { if (checked != null) selected = checked }
+            .heightIn(min = 68.dp)
+            .padding(horizontal = 20.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(16.dp),
+    ) {
+        AppIcon(pkg, label)
+        Column(Modifier.weight(1f)) {
+            Text(label, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Note(note, color = noteColor)
+        }
+        if (checked != null) Checkbox(checked = checked, onCheckedChange = null)
+        else Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            places.sorted().forEach {
+                Icon(placeIcon(it), "Has a backup on ${placeInSentence(it)}", Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
     }
 }

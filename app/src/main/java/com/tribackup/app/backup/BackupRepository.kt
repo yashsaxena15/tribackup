@@ -12,17 +12,25 @@ import kotlinx.coroutines.flow.asStateFlow
 
 /** Live progress shared by the UI and the background worker. */
 object Operations {
+    enum class Outcome { DONE, SKIPPED, FAILED }
+
+    /** What happened to one app in a backup of several. */
+    data class AppResult(val packageName: String, val label: String, val outcome: Outcome, val note: String? = null)
+
     data class Progress(
         val running: Boolean = false,
         val title: String = "",
         val current: Int = 0,
         val total: Int = 0,
         val item: String = "",
+        val packageName: String = "",
         val step: String = "",
         val errors: List<String> = emptyList(),
         val summary: String? = null,
         /** The phone blocked the install; the user can try again. */
         val installBlocked: Boolean = false,
+        /** Apps already handled, oldest first. */
+        val results: List<AppResult> = emptyList(),
     )
 
     private val _state = MutableStateFlow(Progress())

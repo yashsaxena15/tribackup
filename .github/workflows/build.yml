@@ -55,3 +55,14 @@ jobs:
         with:
           name: TriBackup-apks
           path: app/build/outputs/apk/**/*.apk
+
+      # Draws the screens without a phone; look at the pictures to check a UI change
+      - name: Draw the screens
+        run: ./gradlew testDebugUnitTest --stacktrace
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: TriBackup-screens
+          path: app/build/screens/*.png
+          if-no-files-found: ignore

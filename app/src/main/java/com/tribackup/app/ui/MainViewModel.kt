@@ -49,6 +49,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     val settings: StateFlow<AppSettings> =
         repo.settings.flow.stateIn(viewModelScope, SharingStarted.Eagerly, AppSettings())
     val shellState = ShellManager.state
+
+    /** Null until the settings are read, then whether to show the first-time setup. */
+    private val _needsSetup = MutableStateFlow<Boolean?>(null)
+    val needsSetup = _needsSetup.asStateFlow()
     val progress = Operations.state
 
     private val _apps = MutableStateFlow<List<AppEntry>>(emptyList())
@@ -100,6 +104,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     init {
         viewModelScope.launch {
             val s = repo.settings.current()
+            _needsSetup.value = !s.setupDone && !s.storageConfigured
             ShellManager.resolve(ctx, s.mode, interactive = false)
             BackupWorker.applySchedule(ctx, s)
             refreshApps()
@@ -151,6 +156,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    fun finishSetup() {
+        _needsSetup.value = false
+        update { it.copy(setupDone = true) }
+    }
+
     fun recheckMode() {
         viewModelScope.launch {
             ShellManager.resolve(ctx, settings.value.mode, interactive = true)
@@ -191,16 +201,19 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         _request.value = null
     }
 
-    fun startBackup(choice: BackupChoice) {
-        val pkgs = _request.value?.packages ?: return
+    /** Returns whether the backup was started. */
+    fun startBackup(choice: BackupChoice): Boolean {
+        val pkgs = _request.value?.packages ?: return false
         _request.value = null
-        if (progress.value.running) return toast("A backup is already running")
+        if (progress.value.running) {
+            toast("A backup is already running")
+            return false
+        }
+        dismissSummary() // the last result, so it isn't taken for this backup's
         BackupWorker.runNow(ctx, pkgs, choice)
         selected.value = emptySet()
-        toast(if (pkgs.size == 1) "Backup started" else "Backup started for ${pkgs.size} apps")
+        return true
     }
-
-    fun backupAll() = requestBackup(_apps.value.map { it.packageName })
 
     fun cancelBackup() {
         BackupWorker.cancel(ctx)
@@ -246,8 +259,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         restore(ref, opts.copy(androidInstaller = androidInstaller))
     }
 
-    fun restore(ref: BackupRef, opts: RestoreOptions) {
-        if (progress.value.running) return toast("Another operation is running")
+    /** Returns whether the restore was started. */
+    fun restore(ref: BackupRef, opts: RestoreOptions): Boolean {
+        if (progress.value.running) {
+            toast("Another operation is running")
+            return false
+        }
         val needsInstallPermission = opts.apk && (opts.androidInstaller || ShellManager.current() == null) &&
             !ctx.packageManager.canRequestPackageInstalls()
         if (needsInstallPermission) {
@@ -256,11 +273,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${ctx.packageName}"))
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             )
-            return
+            return false
         }
+        val label = ref.meta.label
+        Operations.set(
+            Operations.Progress(running = true, title = "Restore", item = label, packageName = ref.meta.packageName, current = 1, total = 1)
+        )
         viewModelScope.launch {
-            val label = ref.meta.label
-            Operations.set(Operations.Progress(running = true, title = "Restore", item = label, current = 1, total = 1))
             try {
                 repo.engine(interactive = true).restore(ref, opts) { step -> Operations.update { it.copy(step = step) } }
                 Operations.set(Operations.Progress(summary = "Restored $label"))
@@ -274,6 +293,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 Operations.set(Operations.Progress(summary = "Restore failed", errors = listOf("$label: ${e.message}")))
             }
         }
+        return true
     }
 
     fun deleteBackup(ref: BackupRef) {

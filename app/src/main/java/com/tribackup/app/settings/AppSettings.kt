@@ -23,6 +23,9 @@ enum class ModePreference(val label: String, val description: String) {
 enum class StorageType { LOCAL, WEBDAV, TELESTORE }
 
 data class AppSettings(
+    /** The first-time setup was finished or skipped. */
+    val setupDone: Boolean = false,
+
     // Mode
     val mode: ModePreference = ModePreference.AUTO,
 
@@ -81,6 +84,7 @@ class SettingsRepository(context: Context) {
     private val store = context.applicationContext.dataStore
 
     private object K {
+        val setupDone = booleanPreferencesKey("setup_done")
         val mode = stringPreferencesKey("mode")
         val backupApk = booleanPreferencesKey("backup_apk")
         val backupData = booleanPreferencesKey("backup_data")
@@ -124,6 +128,7 @@ class SettingsRepository(context: Context) {
     private fun Preferences.toSettings(): AppSettings {
         val d = AppSettings()
         return AppSettings(
+            setupDone = this[K.setupDone] ?: d.setupDone,
             mode = this[K.mode]?.let { runCatching { ModePreference.valueOf(it) }.getOrNull() } ?: d.mode,
             backupApk = this[K.backupApk] ?: d.backupApk,
             backupData = this[K.backupData] ?: d.backupData,
@@ -162,6 +167,7 @@ class SettingsRepository(context: Context) {
     }
 
     private fun MutablePreferences.write(s: AppSettings) {
+        this[K.setupDone] = s.setupDone
         this[K.mode] = s.mode.name
         this[K.backupApk] = s.backupApk
         this[K.backupData] = s.backupData

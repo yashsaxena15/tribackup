@@ -53,8 +53,12 @@ internal fun health(app: AppEntry, status: BackupStatus?): BackupHealth = when {
 
 internal fun countApps(n: Int) = if (n == 1) "1 app" else "$n apps"
 
-internal fun timeAgo(time: Long): String =
-    DateUtils.getRelativeTimeSpanString(time, System.currentTimeMillis(), DateUtils.MINUTE_IN_MILLIS).toString()
+/** For the middle of a sentence, such as "Backed up yesterday". */
+internal fun timeAgo(time: Long): String {
+    val now = System.currentTimeMillis()
+    if (now - time in 0 until DateUtils.MINUTE_IN_MILLIS) return "just now"
+    return DateUtils.getRelativeTimeSpanString(time, now, DateUtils.MINUTE_IN_MILLIS).toString().replace("Yesterday", "yesterday")
+}
 
 /** Where backups go, in the words used on Home and in Settings. */
 internal fun placeName(s: AppSettings): String = when (s.storageType) {
@@ -114,7 +118,11 @@ internal fun HomeContent(
 
         if (progress.running || progress.summary != null) RunningCard(progress, onOpenProgress)
 
-        if (!progress.running) GroupCard(padding = PaddingValues(20.dp), spacing = Arrangement.spacedBy(16.dp)) {
+        if (!progress.running) GroupCard(
+            // "Choose apps myself" has space of its own below it.
+            padding = PaddingValues(start = 20.dp, end = 20.dp, top = 20.dp, bottom = if (s.storageConfigured && apps.isNotEmpty()) 8.dp else 20.dp),
+            spacing = Arrangement.spacedBy(16.dp),
+        ) {
             when {
                 !s.storageConfigured -> {
                     HeroText("Choose where backups go", "Telegram, a folder on this phone, or your own server.")
@@ -127,7 +135,7 @@ internal fun HomeContent(
                     ChooseLink(onChooseApps)
                 }
                 pending.isEmpty() -> {
-                    HeroText("All your apps are safe", "The newest version of ${countApps(apps.size)} is backed up.")
+                    HeroText("All your apps are safe", if (apps.size == 1) "Its newest version is backed up." else "The newest versions of all ${apps.size} are backed up.")
                     HealthBar(safe.size, 0, 0)
                     SecondButton("Back up all again") { onBackup(apps.map { it.packageName }) }
                     ChooseLink(onChooseApps)
@@ -160,7 +168,7 @@ internal fun HomeContent(
             }
             NavRow(
                 if (s.scheduleEnabled) "Automatic backups are on" else "Automatic backups are off",
-                if (s.scheduleEnabled) intervalLabel(s.scheduleIntervalHours) else "Turn on to back up without thinking about it",
+                if (s.scheduleEnabled) intervalLabel(s.scheduleIntervalHours) else "Turn on so you never forget",
                 AppIcons.Clock,
                 noteColor = if (s.scheduleEnabled) MaterialTheme.colorScheme.onSurfaceVariant else warn,
             ) { onOpen(SettingsPage.SCHEDULE) }

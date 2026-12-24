@@ -57,7 +57,15 @@ internal fun ProgressScreen(
 ) {
     val finished = !p.running && p.summary != null
     Column(Modifier.fillMaxSize()) {
-        PageHeader(if (finished) "Finished" else if (p.isRestore) "Restoring" else "Backing up", onBack = if (finished) onDone else onBack)
+        PageHeader(
+            when {
+                finished && p.results.isEmpty() && p.errors.isNotEmpty() -> "Something went wrong"
+                finished -> "Finished"
+                p.isRestore -> "Restoring"
+                else -> "Backing up"
+            },
+            onBack = if (finished) onDone else onBack,
+        )
         LazyColumn(
             Modifier.weight(1f).fillMaxWidth(),
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
